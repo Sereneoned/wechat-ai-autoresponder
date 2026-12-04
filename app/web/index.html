@@ -1,0 +1,927 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WeChat 4.x AI 智能回复控制台</title>
+  <style>
+    :root {
+      --bg: #0b101b;
+      --bg-card: #121929;
+      --bg-soft: #1a2338;
+      --border: #24314d;
+      --text: #e6edf7;
+      --muted: #8ea0be;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --purple: #a78bfa;
+      --radius: 12px;
+      --shadow: 0 8px 28px rgba(0, 0, 0, 0.32);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: radial-gradient(circle at top right, #13203d 0%, var(--bg) 52%);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .wrap { max-width: 1360px; margin: 0 auto; padding: 20px 22px 48px; }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 14px; padding: 16px 20px; background: var(--bg-card);
+      border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--green); box-shadow: 0 0 12px var(--green); }
+    .dot.paused { background: var(--red); box-shadow: 0 0 12px var(--red); }
+    .brand h1 { margin: 0; font-size: 18px; letter-spacing: 0.3px; }
+    .brand p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+    .top-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .mode-group {
+      display: inline-flex; background: var(--bg-soft); padding: 4px;
+      border-radius: 10px; border: 1px solid var(--border);
+    }
+    .mode-btn {
+      border: none; background: transparent; color: var(--muted);
+      padding: 6px 12px; border-radius: 7px; font-size: 12px; cursor: pointer; font-weight: 600;
+      transition: all .15s;
+    }
+    .mode-btn.active { background: var(--accent); color: #051320; }
+    .btn {
+      border: 1px solid var(--border); background: var(--bg-soft); color: var(--text);
+      padding: 8px 14px; border-radius: 9px; font-size: 13px; cursor: pointer; font-weight: 600;
+      transition: transform .08s, filter .15s, background .15s;
+    }
+    .btn:hover { filter: brightness(1.14); }
+    .btn:active { transform: translateY(1px); }
+    .btn-primary { background: var(--accent); color: #051320; border-color: transparent; }
+    .btn-green { background: var(--green); color: #041c0d; border-color: transparent; }
+    .btn-danger { background: var(--red); color: #fff; border-color: transparent; }
+    .btn-amber { background: var(--amber); color: #1b1102; border-color: transparent; }
+    .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 7px; }
+
+    .kpi-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 14px; margin-top: 16px;
+    }
+    .card {
+      background: var(--bg-card); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 16px; box-shadow: var(--shadow);
+    }
+    .kpi-label { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; }
+    .kpi-val { font-size: 24px; font-weight: 700; margin: 8px 0 6px; }
+    .kpi-sub { font-size: 12px; color: var(--muted); line-height: 1.5; }
+    .bar { height: 7px; background: #1e293b; border-radius: 99px; overflow: hidden; margin-top: 8px; }
+    .bar > span { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), var(--purple)); transition: width .3s; }
+    .bar.warn > span { background: linear-gradient(90deg, var(--amber), var(--red)); }
+
+    .tabs {
+      display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px;
+      border-bottom: 1px solid var(--border); padding-bottom: 10px;
+    }
+    .tab {
+      border: 1px solid transparent; background: transparent; color: var(--muted);
+      padding: 8px 15px; border-radius: 9px; font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    .tab.active { background: var(--bg-soft); color: var(--accent); border-color: var(--border); }
+    .tab-badge {
+      display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 99px;
+      background: var(--amber); color: #181002; font-size: 11px; font-weight: 700;
+    }
+    .panel { display: none; margin-top: 16px; }
+    .panel.active { display: block; }
+
+    .two-col { display: grid; grid-template-columns: 1.4fr 1fr; gap: 16px; }
+    @media (max-width: 960px) { .two-col { grid-template-columns: 1fr; } }
+
+    h2 { margin: 0 0 12px; font-size: 15px; display: flex; align-items: center; justify-content: space-between; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600;
+      padding: 3px 9px; border-radius: 99px; background: var(--bg-soft); border: 1px solid var(--border);
+    }
+    .pill.ok { color: var(--green); border-color: rgba(34,197,94,.35); }
+    .pill.warn { color: var(--amber); border-color: rgba(245,158,11,.35); }
+    .pill.err { color: var(--red); border-color: rgba(239,68,68,.35); }
+    .pill.info { color: var(--accent); border-color: rgba(56,189,248,.35); }
+
+    .draft-item, .queue-item, .mute-item, .session-item {
+      background: var(--bg-soft); border: 1px solid var(--border); border-radius: 10px;
+      padding: 12px 14px; margin-bottom: 10px;
+    }
+    .draft-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+    .incoming-box {
+      background: rgba(11,16,27,.75); border-left: 3px solid var(--accent);
+      padding: 8px 10px; border-radius: 6px; font-size: 13px; margin-bottom: 8px; white-space: pre-wrap;
+    }
+    textarea, input[type="text"], input[type="number"], input[type="password"], select {
+      width: 100%; background: #0c1322; border: 1px solid var(--border); color: var(--text);
+      border-radius: 8px; padding: 8px 10px; font-size: 13px; font-family: inherit;
+    }
+    textarea { resize: vertical; min-height: 76px; }
+    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+    .row-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; align-items: center; }
+
+    .chip-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }
+    .chip {
+      display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px;
+      background: #172540; border: 1px solid #2b426d; border-radius: 99px; font-size: 12px;
+    }
+    .chip button {
+      border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 14px; padding: 0;
+    }
+    .chip button:hover { color: var(--red); }
+
+    .log-list { max-height: 440px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+    .log-row {
+      display: grid; grid-template-columns: 76px 72px 130px 1fr; gap: 8px;
+      padding: 7px 8px; border-bottom: 1px solid rgba(36,49,77,.65); align-items: start;
+    }
+    .log-row .lvl-error { color: var(--red); font-weight: 700; }
+    .log-row .lvl-warning { color: var(--amber); font-weight: 700; }
+    .log-row .lvl-info { color: var(--accent); }
+    .empty { color: var(--muted); font-size: 13px; text-align: center; padding: 26px 12px; border: 1px dashed var(--border); border-radius: 10px; }
+
+    .toast {
+      position: fixed; right: 22px; bottom: 22px; background: #172540; color: var(--text);
+      border: 1px solid var(--accent); padding: 11px 16px; border-radius: 10px;
+      box-shadow: var(--shadow); font-size: 13px; opacity: 0; pointer-events: none;
+      transform: translateY(10px); transition: all .2s; z-index: 99;
+    }
+    .toast.show { opacity: 1; transform: translateY(0); }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <div id="statusDot" class="dot"></div>
+      <div>
+        <h1>WeChat 4.x AI 智能回复控制台</h1>
+        <p id="subHeadline">双适配器只读监听 · 4 阶段拟人随机延迟 · 4 级频控与保命熔断 · UIA 强校验防串台</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <div class="mode-group" role="group" aria-label="运行模式">
+        <button class="mode-btn" data-mode="draft_approval" onclick="switchMode('draft_approval')">半自动草稿审批</button>
+        <button class="mode-btn" data-mode="whitelist_auto" onclick="switchMode('whitelist_auto')">白名单全自动</button>
+        <button class="mode-btn" data-mode="dry_run" onclick="switchMode('dry_run')">Dry-Run 演练</button>
+      </div>
+      <button id="pauseBtn" class="btn btn-danger" onclick="togglePause()">一键急停</button>
+      <button class="btn" onclick="refreshAll(true)">刷新</button>
+    </div>
+  </header>
+
+  <section class="kpi-grid">
+    <div class="card">
+      <div class="kpi-label"><span>L4 每日发送水位</span><span id="kpiDailyPct">0%</span></div>
+      <div class="kpi-val"><span id="kpiDaily">0</span> <span style="font-size:14px;color:var(--muted)">/ <span id="kpiDailyMax">80</span></span></div>
+      <div id="barDaily" class="bar"><span style="width:0%"></span></div>
+      <div class="kpi-sub" id="kpiBurstSub">连续活跃计数：0 / 8</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label"><span>L3 实时速率（1分 / 1小时）</span><span id="kpiActiveHours" class="pill ok">作息时段内</span></div>
+      <div class="kpi-val"><span id="kpi1m">0</span><span style="font-size:14px;color:var(--muted)">/分 · </span><span id="kpi1h">0</span><span style="font-size:14px;color:var(--muted)">/时</span></div>
+      <div id="barHour" class="bar"><span style="width:0%"></span></div>
+      <div class="kpi-sub" id="kpiRestSub">全局冷却正常 · 连续失败：0 次</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label"><span>微信监听与发送通道</span><span id="kpiListenerPill" class="pill info">local_db</span></div>
+      <div class="kpi-sub" style="margin-top:8px" id="kpiListenerText">检测中...</div>
+      <div class="kpi-sub" style="margin-top:6px" id="kpiSenderText">检测中...</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label"><span>队列 · 草稿 · 静音</span><span id="kpiUptime">运行 0s</span></div>
+      <div class="kpi-val"><span id="kpiDrafts">0</span> <span style="font-size:13px;color:var(--muted)">待审草稿</span></div>
+      <div class="kpi-sub" id="kpiQueueSub">防抖聚合：0 · 待发队列：0 · 静音会话：0</div>
+    </div>
+  </section>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="workspace" onclick="openTab('workspace')">草稿审批 & 队列 <span id="tabDraftBadge" class="tab-badge" style="display:none">0</span></button>
+    <button class="tab" data-tab="whitelist" onclick="openTab('whitelist')">白名单 & 静音熔断</button>
+    <button class="tab" data-tab="tuning" onclick="openTab('tuning')">随机延迟 & 频控调参</button>
+    <button class="tab" data-tab="models" onclick="openTab('models')">AI 模型 & 监听源</button>
+    <button class="tab" data-tab="sandbox" onclick="openTab('sandbox')">沙盒演练 & 审计日志</button>
+  </nav>
+
+  <!-- TAB 1: Drafts & Outbox -->
+  <section id="tab-workspace" class="panel active">
+    <div class="two-col">
+      <div class="card">
+        <h2>待审批草稿箱 <span class="pill info">支持修改文案后再发</span></h2>
+        <div id="draftList"></div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:16px">
+        <div class="card">
+          <h2>会话防抖聚合池 (Debounce) <span class="pill info">合并连发短句</span></h2>
+          <div id="debounceList"></div>
+        </div>
+        <div class="card">
+          <h2>全局单线程发送队列 (Outbox) <button class="btn btn-sm" onclick="clearOutbox()">清空队列</button></h2>
+          <div id="outboxList"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: Whitelist & Mutes -->
+  <section id="tab-whitelist" class="panel">
+    <div class="two-col">
+      <div class="card">
+        <h2>白名单管理 <span class="pill ok">仅白名单触发自动处理</span></h2>
+        <div class="row-actions" style="margin-top:0;margin-bottom:10px">
+          <input id="wlInput" type="text" placeholder="输入好友备注、群聊名称或 wxid / @chatroom" style="flex:1" />
+          <button class="btn btn-primary" onclick="addWhitelistManual()">添加白名单</button>
+        </div>
+        <div id="wlChips" class="chip-list"></div>
+        <hr style="border:none;border-top:1px solid var(--border);margin:14px 0" />
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <strong style="font-size:13px">从本机微信最近会话一键添加</strong>
+          <div style="display:flex;gap:6px">
+            <input id="sessionSearch" type="text" placeholder="搜索昵称/备注..." style="width:160px;padding:5px 8px" />
+            <button class="btn btn-sm" onclick="loadSessions()">拉取会话</button>
+          </div>
+        </div>
+        <div id="sessionList" style="max-height:320px;overflow-y:auto"></div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:16px">
+        <div class="card">
+          <h2>当前静音 / 熔断会话 <span class="pill warn">人工接管或超限自动静音</span></h2>
+          <div id="muteList"></div>
+        </div>
+        <div class="card">
+          <h2>黑名单 & 群聊触发词</h2>
+          <div class="field">
+            <label>永久黑名单（逗号分隔，优先级高于白名单）</label>
+            <input id="cfgBlacklist" type="text" />
+          </div>
+          <div class="field" style="margin-top:10px">
+            <label>群聊触发关键词（逗号分隔，如 @我, AI助手）</label>
+            <input id="cfgGroupTriggers" type="text" />
+          </div>
+          <div class="row-actions">
+            <button class="btn btn-primary" onclick="saveFilterConfig()">保存过滤规则</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: Delay & Rate Limit Tuning -->
+  <section id="tab-tuning" class="panel">
+    <div class="two-col">
+      <div class="card">
+        <h2>4 阶段拟人随机延迟参数</h2>
+        <div class="form-grid">
+          <div class="field"><label>防抖最小等待 (秒)</label><input id="d_deb_min" type="number" step="0.5" /></div>
+          <div class="field"><label>防抖最大等待 (秒)</label><input id="d_deb_max" type="number" step="0.5" /></div>
+          <div class="field"><label>防抖最长封顶 (秒)</label><input id="d_deb_tot" type="number" step="1" /></div>
+          <div class="field"><label>思考对数正态 μ</label><input id="d_mu" type="number" step="0.1" /></div>
+          <div class="field"><label>思考对数正态 σ</label><input id="d_sigma" type="number" step="0.05" /></div>
+          <div class="field"><label>思考延迟区间上限 (秒)</label><input id="d_think_max" type="number" step="1" /></div>
+          <div class="field"><label>模拟打字最低速率 (字/秒)</label><input id="d_cps_min" type="number" step="0.5" /></div>
+          <div class="field"><label>模拟打字最高速率 (字/秒)</label><input id="d_cps_max" type="number" step="0.5" /></div>
+          <div class="field"><label>全局消息最小间隔 (秒)</label><input id="d_gap_min" type="number" step="1" /></div>
+          <div class="field"><label>全局消息最大间隔 (秒)</label><input id="d_gap_max" type="number" step="1" /></div>
+          <div class="field"><label>长文拆段阈值 (字, 0=不拆)</label><input id="d_split" type="number" step="10" /></div>
+          <div class="field"><label>作息时段启用</label>
+            <select id="d_active_en"><option value="true">启用（非活跃时段自动转草稿）</option><option value="false">关闭（全天允许）</option></select>
+          </div>
+          <div class="field"><label>活跃开始小时 (0–23)</label><input id="d_active_s" type="number" min="0" max="23" /></div>
+          <div class="field"><label>活跃结束小时 (0–23)</label><input id="d_active_e" type="number" min="0" max="23" /></div>
+        </div>
+      </div>
+      <div class="card">
+        <h2>4 级频控 & 4 大保命熔断器</h2>
+        <div class="form-grid">
+          <div class="field"><label>L1 单聊冷却 (秒)</label><input id="r_cd" type="number" /></div>
+          <div class="field"><label>L2 单聊 10 分钟上限</label><input id="r_c10" type="number" /></div>
+          <div class="field"><label>L2 单聊每日上限</label><input id="r_cday" type="number" /></div>
+          <div class="field"><label>L3 全局 1 分钟上限</label><input id="r_g1m" type="number" /></div>
+          <div class="field"><label>L3 全局 1 小时上限</label><input id="r_g1h" type="number" /></div>
+          <div class="field"><label>L4 全局每日硬封顶</label><input id="r_gday" type="number" /></div>
+          <div class="field"><label>连发 N 条后全局强休</label><input id="r_burst_n" type="number" /></div>
+          <div class="field"><label>全局强休最短 (秒)</label><input id="r_burst_min" type="number" /></div>
+          <div class="field"><label>人工接管静音时长 (秒)</label><input id="r_human" type="number" /></div>
+          <div class="field"><label>互轰检测窗口/轮次上限</label><input id="r_pp_rounds" type="number" /></div>
+          <div class="field"><label>桌面发送连败熔断次数</label><input id="r_fail_max" type="number" /></div>
+        </div>
+        <div class="field" style="margin-top:12px">
+          <label>敏感业务关键词（命中即强制转人工草稿，逗号分隔）</label>
+          <input id="r_sensitive" type="text" />
+        </div>
+      </div>
+    </div>
+    <div class="row-actions" style="margin-top:14px">
+      <button class="btn btn-primary" onclick="saveTuningConfig()">热更新并保存延迟与频控参数</button>
+    </div>
+  </section>
+
+  <!-- TAB 4: Models & Listener -->
+  <section id="tab-models" class="panel">
+    <div class="two-col">
+      <div class="card">
+        <h2>AI 回复大脑配置 <button class="btn btn-sm" onclick="testLLM()">测试接口连通性</button></h2>
+        <div class="form-grid">
+          <div class="field">
+            <label>AI 引擎类型</label>
+            <select id="m_provider">
+              <option value="openai_compat">OpenAI 兼容（DeepSeek / OpenAI / 硅基流动 / Ollama）</option>
+              <option value="dify">Dify Chat-Messages 工作流 API</option>
+              <option value="mock_echo">本地沙盒 Mock 模型（零费用演练）</option>
+            </select>
+          </div>
+          <div class="field"><label>上下文记忆条数</label><input id="m_ctx" type="number" min="1" max="40" /></div>
+          <div class="field"><label>单次回复字数上限</label><input id="m_maxc" type="number" min="20" max="2000" /></div>
+        </div>
+        <hr style="border:none;border-top:1px solid var(--border);margin:14px 0" />
+        <strong style="font-size:13px">OpenAI 兼容配置</strong>
+        <div class="form-grid" style="margin-top:8px">
+          <div class="field"><label>Base URL</label><input id="m_oai_url" type="text" /></div>
+          <div class="field"><label>Model 名称</label><input id="m_oai_model" type="text" /></div>
+          <div class="field"><label>API Key（保存时自动脱敏）</label><input id="m_oai_key" type="password" placeholder="留空或保持掩码则不覆盖" /></div>
+        </div>
+        <hr style="border:none;border-top:1px solid var(--border);margin:14px 0" />
+        <strong style="font-size:13px">Dify 工作流配置</strong>
+        <div class="form-grid" style="margin-top:8px">
+          <div class="field"><label>Dify Base URL</label><input id="m_dify_url" type="text" /></div>
+          <div class="field"><label>Dify App API Key</label><input id="m_dify_key" type="password" placeholder="app-..." /></div>
+        </div>
+        <div class="field" style="margin-top:12px">
+          <label>System Prompt（人设与回复边界）</label>
+          <textarea id="m_prompt"></textarea>
+        </div>
+        <div class="row-actions">
+          <button class="btn btn-primary" onclick="saveModelAndListener()">保存模型与监听配置</button>
+          <span id="llmHealthBadge" class="kpi-sub"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>双适配器监听源 & 桌面发送器</h2>
+        <div class="field">
+          <label>消息监听适配器</label>
+          <select id="l_mode">
+            <option value="local_db">local_db（复用本机微信 4.x 只读模块 · 推荐 · 精准识别人工接管）</option>
+            <option value="uia">uia（纯桌面 UIA 红点扫描 · 零数据库依赖 · 适合独立交付）</option>
+          </select>
+        </div>
+        <div class="field" style="margin-top:10px">
+          <label>轮询间隔 (秒)</label>
+          <input id="l_poll" type="number" step="0.5" min="0.5" max="60" />
+        </div>
+        <div class="field" style="margin-top:10px">
+          <label>本机 wechat-readonly 只读插件目录（仅 local_db 模式使用）</label>
+          <input id="l_plugin_dir" type="text" />
+        </div>
+        <div class="field" style="margin-top:10px">
+          <label>发送前窗口标题强校验（防串台核心安全锁）</label>
+          <select id="s_verify">
+            <option value="true">开启（强校验一致才按回车，推荐始终开启）</option>
+            <option value="false">关闭（不推荐，仅特殊自绘界面调试用）</option>
+          </select>
+        </div>
+        <div class="field" style="margin-top:10px">
+          <label>发送后恢复用户原剪贴板文本</label>
+          <select id="s_clip">
+            <option value="true">开启</option>
+            <option value="false">关闭</option>
+          </select>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 5: Sandbox & Audit Logs -->
+  <section id="tab-sandbox" class="panel">
+    <div class="card" style="margin-bottom:16px">
+      <h2>全链路沙盒演练器 <span class="pill ok">仅在沙盒内跑通，绝不向真实微信发消息</span></h2>
+      <div class="row-actions" style="margin-top:0">
+        <button class="btn btn-primary" onclick="simBurst()">① 模拟好友连发 3 句（演示防抖合并）</button>
+        <button class="btn btn-amber" onclick="simSensitive()">② 模拟敏感词「报价+转账」（演示降级草稿）</button>
+        <button class="btn btn-danger" onclick="simHuman()">③ 模拟主人手动插话（演示人工接管静音）</button>
+      </div>
+      <div class="row-actions" style="margin-top:12px">
+        <input id="simChat" type="text" value="Alex(沙盒测试)" style="width:180px" />
+        <input id="simText" type="text" placeholder="自定义模拟对方发来的消息..." style="flex:1" />
+        <button class="btn btn-green" onclick="simCustom()">发送单条模拟来信</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>实时审计日志
+        <div style="display:flex;gap:8px;align-items:center">
+          <select id="logCat" style="width:140px;padding:4px 8px" onchange="loadLogs()">
+            <option value="">全部分类</option>
+            <option value="debounce">防抖聚合</option>
+            <option value="rate_limit">频控拦截</option>
+            <option value="breaker">安全熔断</option>
+            <option value="draft">草稿审批</option>
+            <option value="queue">发送队列</option>
+            <option value="sender">桌面发送</option>
+            <option value="llm">AI 推理</option>
+          </select>
+          <button class="btn btn-sm" onclick="loadLogs()">刷新日志</button>
+        </div>
+      </h2>
+      <div id="logList" class="log-list"></div>
+    </div>
+  </section>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+let currentConfig = null;
+
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => t.classList.remove('show'), 3200);
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json' },
+    ...opts,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
+  return data;
+}
+
+function fmtTime(ts) {
+  if (!ts) return '-';
+  const d = new Date(ts * 1000);
+  return d.toTimeString().slice(0, 8);
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function openTab(name) {
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
+  if (name === 'whitelist') loadSessions();
+  if (name === 'sandbox') loadLogs();
+}
+
+async function refreshStatus() {
+  const s = await api('/api/status');
+  const dot = document.getElementById('statusDot');
+  dot.classList.toggle('paused', !!s.paused);
+  const pauseBtn = document.getElementById('pauseBtn');
+  if (s.paused) {
+    pauseBtn.textContent = '恢复运行';
+    pauseBtn.className = 'btn btn-green';
+  } else {
+    pauseBtn.textContent = '一键急停';
+    pauseBtn.className = 'btn btn-danger';
+  }
+
+  document.querySelectorAll('.mode-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === s.mode));
+
+  const rl = s.rate_limit;
+  const dailyPct = Math.min(100, Math.round((rl.global_daily / Math.max(1, rl.global_daily_max)) * 100));
+  document.getElementById('kpiDaily').textContent = rl.global_daily;
+  document.getElementById('kpiDailyMax').textContent = rl.global_daily_max;
+  document.getElementById('kpiDailyPct').textContent = dailyPct + '%';
+  const barDaily = document.getElementById('barDaily');
+  barDaily.classList.toggle('warn', dailyPct >= 75);
+  barDaily.firstElementChild.style.width = dailyPct + '%';
+  document.getElementById('kpiBurstSub').textContent =
+    `连续活跃计数：${rl.burst_counter} / ${rl.burst_rest_after_count}` +
+    (rl.global_rest_remaining_sec > 0 ? `（强休剩 ${rl.global_rest_remaining_sec}s）` : '');
+
+  document.getElementById('kpi1m').textContent = `${rl.global_1min}/${rl.global_1min_max}`;
+  document.getElementById('kpi1h').textContent = `${rl.global_1hour}/${rl.global_1hour_max}`;
+  const hourPct = Math.min(100, Math.round((rl.global_1hour / Math.max(1, rl.global_1hour_max)) * 100));
+  document.getElementById('barHour').firstElementChild.style.width = hourPct + '%';
+  const ah = document.getElementById('kpiActiveHours');
+  ah.textContent = s.active_hours_ok ? '作息时段内' : '非活跃时段(转草稿)';
+  ah.className = 'pill ' + (s.active_hours_ok ? 'ok' : 'warn');
+  document.getElementById('kpiRestSub').textContent =
+    `连续失败：${rl.consecutive_failures}/${rl.max_consecutive_send_failures} · 模型：${s.llm_provider}`;
+
+  const lp = document.getElementById('kpiListenerPill');
+  lp.textContent = s.listener.mode + (s.listener.ok ? ' ✓' : ' !');
+  lp.className = 'pill ' + (s.listener.ok ? 'ok' : 'warn');
+  document.getElementById('kpiListenerText').textContent = '监听：' + s.listener.detail;
+  document.getElementById('kpiSenderText').textContent = '发送：' + s.sender.detail;
+
+  document.getElementById('kpiUptime').textContent = `运行 ${s.uptime_sec}s`;
+  document.getElementById('kpiDrafts').textContent = s.pending_drafts_count;
+  const badge = document.getElementById('tabDraftBadge');
+  badge.style.display = s.pending_drafts_count > 0 ? 'inline-block' : 'none';
+  badge.textContent = s.pending_drafts_count;
+  document.getElementById('kpiQueueSub').textContent =
+    `防抖聚合：${s.debouncing.length} · 待发队列：${s.outbox.length} · 静音会话：${rl.active_mutes.length}`;
+
+  renderDebouncing(s.debouncing);
+  renderOutbox(s.outbox, s.currently_sending);
+  renderMutes(rl.active_mutes);
+}
+
+function renderDebouncing(items) {
+  const el = document.getElementById('debounceList');
+  if (!items.length) { el.innerHTML = '<div class="empty">当前无防抖聚合中的会话</div>'; return; }
+  el.innerHTML = items.map(it => `
+    <div class="queue-item">
+      <div class="draft-meta"><strong>${esc(it.chat_title)}</strong><span class="pill info">已攒 ${it.buffered_count} 条 · ${it.remaining_sec}s 后合并</span></div>
+      <div style="font-size:12px;color:var(--muted)">${esc(it.preview)}</div>
+    </div>`).join('');
+}
+
+function renderOutbox(items, sending) {
+  const el = document.getElementById('outboxList');
+  let html = '';
+  if (sending) {
+    html += `<div class="queue-item" style="border-color:var(--green)">
+      <div class="draft-meta"><strong>正在发送：${esc(sending.chat_title)}</strong><span class="pill ok">任务 #${sending.job_id}</span></div>
+    </div>`;
+  }
+  if (!items.length && !sending) {
+    el.innerHTML = '<div class="empty">发送队列空闲</div>';
+    return;
+  }
+  html += items.map(j => `
+    <div class="queue-item">
+      <div class="draft-meta">
+        <strong>#${j.job_id} ${esc(j.chat_title)}</strong>
+        <span class="pill ${j.dry_run ? 'info' : 'warn'}">${j.dry_run ? 'Dry-Run' : '真实发送'} · 倒计时 ${j.wait_remaining_sec}s</span>
+      </div>
+      <div style="font-size:13px">${esc(j.reply_preview)}</div>
+      <div style="font-size:11px;color:var(--muted);margin-top:5px">分段：${j.segments} · 读 ${j.delay_plan.read_sec ?? '-'}s + 想 ${j.delay_plan.think_sec ?? '-'}s + 打字 ${j.delay_plan.type_sec ?? '-'}s</div>
+    </div>`).join('');
+  el.innerHTML = html;
+}
+
+function renderMutes(mutes) {
+  const el = document.getElementById('muteList');
+  if (!mutes.length) { el.innerHTML = '<div class="empty">当前无静音或熔断会话</div>'; return; }
+  const now = Date.now() / 1000;
+  el.innerHTML = mutes.map(m => {
+    const rem = Math.max(0, Math.round(m.muted_until - now));
+    return `<div class="mute-item">
+      <div class="draft-meta">
+        <strong>${esc(m.chat_title)} <span style="color:var(--muted);font-weight:400">(${esc(m.chat_id)})</span></strong>
+        <span class="pill warn">剩余 ${rem}s</span>
+      </div>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:8px">${esc(m.reason)}</div>
+      <button class="btn btn-sm" data-target="${esc(m.chat_id)}" onclick="clearMute(this.dataset.target)">手动解除静音</button>
+    </div>`;
+  }).join('');
+}
+
+async function loadDrafts() {
+  const { drafts } = await api('/api/drafts?status=pending&limit=30');
+  const el = document.getElementById('draftList');
+  if (!drafts.length) {
+    el.innerHTML = '<div class="empty">暂无待审批草稿（可在「沙盒演练」里一键测试，或配置白名单后等待真实来信）</div>';
+    return;
+  }
+  el.innerHTML = drafts.map(d => {
+    const dp = d.delay_plan || {};
+    return `<div class="draft-item">
+      <div class="draft-meta">
+        <span><strong>#${d.id} ${esc(d.chat_title)}</strong> ${d.is_group ? '<span class="pill info">群聊</span>' : ''}</span>
+        <span>${fmtTime(d.created_at)} · <span class="pill warn">${esc(d.reason)}</span></span>
+      </div>
+      <div class="incoming-box">${esc(d.incoming_text)}</div>
+      <textarea id="draft-text-${d.id}">${esc(d.reply_text)}</textarea>
+      <div style="font-size:11px;color:var(--muted);margin-top:6px">
+        拟人延迟规划：阅读 ${dp.read_sec ?? '-'}s + 思考 ${dp.think_sec ?? '-'}s + 打字 ${dp.type_sec ?? '-'}s − LLM ${dp.llm_elapsed_sec ?? 0}s ＝ <strong>${dp.effective_wait_sec ?? '-'}s</strong>（拆段：${dp.segment_count ?? 1}）
+      </div>
+      <div class="row-actions">
+        <button class="btn btn-green btn-sm" onclick="approveDraft(${d.id}, false)">批准并按拟人延迟发送</button>
+        <button class="btn btn-primary btn-sm" onclick="approveDraft(${d.id}, true)">批准并立即发送</button>
+        <button class="btn btn-sm" onclick="rejectDraft(${d.id})">忽略</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function approveDraft(id, immediately) {
+  const txt = document.getElementById('draft-text-' + id).value;
+  try {
+    const res = await api(`/api/drafts/${id}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ reply_text: txt, send_immediately: immediately })
+    });
+    showToast(`草稿 #${id} 已批准入队（任务 #${res.job_id}，${res.dry_run ? 'Dry-Run' : '真实桌面发送'}）`);
+    await refreshAll();
+  } catch (e) { showToast('批准失败：' + e.message); }
+}
+
+async function rejectDraft(id) {
+  try {
+    await api(`/api/drafts/${id}/reject`, { method: 'POST' });
+    showToast(`草稿 #${id} 已忽略`);
+    await refreshAll();
+  } catch (e) { showToast(e.message); }
+}
+
+async function loadConfig() {
+  const c = await api('/api/config');
+  currentConfig = c;
+  renderWhitelistChips(c.listener.whitelist || []);
+  document.getElementById('cfgBlacklist').value = (c.listener.blacklist || []).join(', ');
+  document.getElementById('cfgGroupTriggers').value = (c.listener.group_trigger_keywords || []).join(', ');
+
+  const d = c.delay;
+  document.getElementById('d_deb_min').value = d.debounce_min_sec;
+  document.getElementById('d_deb_max').value = d.debounce_max_sec;
+  document.getElementById('d_deb_tot').value = d.debounce_max_total_sec;
+  document.getElementById('d_mu').value = d.think_lognorm_mu;
+  document.getElementById('d_sigma').value = d.think_lognorm_sigma;
+  document.getElementById('d_think_max').value = d.think_max_sec;
+  document.getElementById('d_cps_min').value = d.type_cps_min;
+  document.getElementById('d_cps_max').value = d.type_cps_max;
+  document.getElementById('d_gap_min').value = d.global_gap_min_sec;
+  document.getElementById('d_gap_max').value = d.global_gap_max_sec;
+  document.getElementById('d_split').value = d.split_threshold_chars;
+  document.getElementById('d_active_en').value = String(d.active_hours_enabled);
+  document.getElementById('d_active_s').value = d.active_start_hour;
+  document.getElementById('d_active_e').value = d.active_end_hour;
+
+  const r = c.rate_limit;
+  document.getElementById('r_cd').value = r.per_chat_cooldown_sec;
+  document.getElementById('r_c10').value = r.per_chat_10min_max;
+  document.getElementById('r_cday').value = r.per_chat_daily_max;
+  document.getElementById('r_g1m').value = r.global_1min_max;
+  document.getElementById('r_g1h').value = r.global_1hour_max;
+  document.getElementById('r_gday').value = r.global_daily_max;
+  document.getElementById('r_burst_n').value = r.burst_rest_after_count;
+  document.getElementById('r_burst_min').value = r.burst_rest_min_sec;
+  document.getElementById('r_human').value = r.human_takeover_mute_sec;
+  document.getElementById('r_pp_rounds').value = r.pingpong_max_rounds;
+  document.getElementById('r_fail_max').value = r.max_consecutive_send_failures;
+  document.getElementById('r_sensitive').value = (r.sensitive_keywords || []).join(', ');
+
+  const m = c.llm;
+  document.getElementById('m_provider').value = m.provider;
+  document.getElementById('m_ctx').value = m.context_window_messages;
+  document.getElementById('m_maxc').value = m.max_reply_chars;
+  document.getElementById('m_oai_url').value = m.openai_compat.base_url;
+  document.getElementById('m_oai_model').value = m.openai_compat.model;
+  document.getElementById('m_oai_key').value = m.openai_compat.api_key || '';
+  document.getElementById('m_dify_url').value = m.dify.base_url;
+  document.getElementById('m_dify_key').value = m.dify.api_key || '';
+  document.getElementById('m_prompt').value = m.system_prompt || '';
+
+  document.getElementById('l_mode').value = c.listener.mode;
+  document.getElementById('l_poll').value = c.listener.poll_interval_sec;
+  document.getElementById('l_plugin_dir').value = c.listener.readonly_plugin_dir;
+  document.getElementById('s_verify').value = String(c.sender.strict_title_verify);
+  document.getElementById('s_clip').value = String(c.sender.restore_clipboard);
+}
+
+function renderWhitelistChips(wl) {
+  const el = document.getElementById('wlChips');
+  if (!wl.length) {
+    el.innerHTML = '<span style="font-size:12px;color:var(--muted)">当前白名单为空（安全保护：不会自动回复任何真实微信好友）</span>';
+    return;
+  }
+  el.innerHTML = wl.map(x => `<span class="chip">${esc(x)} <button data-target="${esc(x)}" onclick="removeWhitelist(this.dataset.target)">&times;</button></span>`).join('');
+}
+
+async function addWhitelistManual() {
+  const inp = document.getElementById('wlInput');
+  const val = inp.value.trim();
+  if (!val) return;
+  await api('/api/whitelist/add', { method: 'POST', body: JSON.stringify({ target: val }) });
+  inp.value = '';
+  showToast('已加入白名单：' + val);
+  await loadConfig();
+}
+
+async function addWhitelistTarget(val) {
+  await api('/api/whitelist/add', { method: 'POST', body: JSON.stringify({ target: val }) });
+  showToast('已加入白名单：' + val);
+  await loadConfig();
+}
+
+async function removeWhitelist(val) {
+  await api('/api/whitelist/remove', { method: 'POST', body: JSON.stringify({ target: val }) });
+  showToast('已移出白名单：' + val);
+  await loadConfig();
+}
+
+async function loadSessions() {
+  const q = document.getElementById('sessionSearch').value.trim();
+  const { sessions } = await api('/api/sessions?limit=25&query=' + encodeURIComponent(q));
+  const el = document.getElementById('sessionList');
+  if (!sessions.length) { el.innerHTML = '<div class="empty">未拉取到微信会话（请检查监听器状态）</div>'; return; }
+  el.innerHTML = sessions.map(s => `
+    <div class="session-item" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+      <div>
+        <strong style="font-size:13px">${esc(s.name)}</strong> ${s.is_group ? '<span class="pill info">群</span>' : ''}
+        <div style="font-size:11px;color:var(--muted)">${esc(s.chat_id)} · ${esc((s.last_message || '').slice(0, 42))}</div>
+      </div>
+      <button class="btn btn-sm btn-primary" data-target="${esc(s.name)}" onclick="addWhitelistTarget(this.dataset.target)">+ 白名单</button>
+    </div>`).join('');
+}
+
+async function saveFilterConfig() {
+  const splitCsv = v => v.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+  await api('/api/config', {
+    method: 'PUT',
+    body: JSON.stringify({
+      listener: {
+        blacklist: splitCsv(document.getElementById('cfgBlacklist').value),
+        group_trigger_keywords: splitCsv(document.getElementById('cfgGroupTriggers').value),
+      }
+    })
+  });
+  showToast('黑名单与群聊触发词已热更新');
+}
+
+async function saveTuningConfig() {
+  const splitCsv = v => v.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+  await api('/api/config', {
+    method: 'PUT',
+    body: JSON.stringify({
+      delay: {
+        debounce_min_sec: +document.getElementById('d_deb_min').value,
+        debounce_max_sec: +document.getElementById('d_deb_max').value,
+        debounce_max_total_sec: +document.getElementById('d_deb_tot').value,
+        think_lognorm_mu: +document.getElementById('d_mu').value,
+        think_lognorm_sigma: +document.getElementById('d_sigma').value,
+        think_max_sec: +document.getElementById('d_think_max').value,
+        type_cps_min: +document.getElementById('d_cps_min').value,
+        type_cps_max: +document.getElementById('d_cps_max').value,
+        global_gap_min_sec: +document.getElementById('d_gap_min').value,
+        global_gap_max_sec: +document.getElementById('d_gap_max').value,
+        split_threshold_chars: +document.getElementById('d_split').value,
+        active_hours_enabled: document.getElementById('d_active_en').value === 'true',
+        active_start_hour: +document.getElementById('d_active_s').value,
+        active_end_hour: +document.getElementById('d_active_e').value,
+      },
+      rate_limit: {
+        per_chat_cooldown_sec: +document.getElementById('r_cd').value,
+        per_chat_10min_max: +document.getElementById('r_c10').value,
+        per_chat_daily_max: +document.getElementById('r_cday').value,
+        global_1min_max: +document.getElementById('r_g1m').value,
+        global_1hour_max: +document.getElementById('r_g1h').value,
+        global_daily_max: +document.getElementById('r_gday').value,
+        burst_rest_after_count: +document.getElementById('r_burst_n').value,
+        burst_rest_min_sec: +document.getElementById('r_burst_min').value,
+        human_takeover_mute_sec: +document.getElementById('r_human').value,
+        pingpong_max_rounds: +document.getElementById('r_pp_rounds').value,
+        max_consecutive_send_failures: +document.getElementById('r_fail_max').value,
+        sensitive_keywords: splitCsv(document.getElementById('r_sensitive').value),
+      }
+    })
+  });
+  showToast('延迟与频控参数已热更新并写入 config.yaml');
+  await refreshStatus();
+}
+
+async function saveModelAndListener() {
+  await api('/api/config', {
+    method: 'PUT',
+    body: JSON.stringify({
+      llm: {
+        provider: document.getElementById('m_provider').value,
+        context_window_messages: +document.getElementById('m_ctx').value,
+        max_reply_chars: +document.getElementById('m_maxc').value,
+        system_prompt: document.getElementById('m_prompt').value,
+        openai_compat: {
+          base_url: document.getElementById('m_oai_url').value.trim(),
+          model: document.getElementById('m_oai_model').value.trim(),
+          api_key: document.getElementById('m_oai_key').value.trim(),
+        },
+        dify: {
+          base_url: document.getElementById('m_dify_url').value.trim(),
+          api_key: document.getElementById('m_dify_key').value.trim(),
+        }
+      },
+      listener: {
+        mode: document.getElementById('l_mode').value,
+        poll_interval_sec: +document.getElementById('l_poll').value,
+        readonly_plugin_dir: document.getElementById('l_plugin_dir').value.trim(),
+      },
+      sender: {
+        strict_title_verify: document.getElementById('s_verify').value === 'true',
+        restore_clipboard: document.getElementById('s_clip').value === 'true',
+      }
+    })
+  });
+  showToast('AI 模型与监听/发送配置已热更新');
+  await loadConfig();
+  await refreshStatus();
+}
+
+async function testLLM() {
+  const el = document.getElementById('llmHealthBadge');
+  el.textContent = '正在测试接口连通性...';
+  const r = await api('/api/health/llm', { method: 'POST' });
+  el.textContent = (r.ok ? '✅ ' : '⚠️ ') + r.detail;
+  showToast(r.detail);
+}
+
+async function switchMode(mode) {
+  await api('/api/control/mode', { method: 'POST', body: JSON.stringify({ mode }) });
+  showToast('运行模式已切换为：' + mode);
+  await refreshStatus();
+}
+
+async function togglePause() {
+  const pausedNow = document.getElementById('statusDot').classList.contains('paused');
+  if (pausedNow) {
+    await api('/api/control/resume', { method: 'POST' });
+    showToast('引擎已恢复运行');
+  } else {
+    await api('/api/control/pause', { method: 'POST', body: JSON.stringify({ reason: '控制台手动一键急停' }) });
+    showToast('已触发一键急停，所有自动发送已暂停');
+  }
+  await refreshStatus();
+}
+
+async function clearOutbox() {
+  const r = await api('/api/control/clear-queue', { method: 'POST' });
+  showToast(`已清空 ${r.cleared} 条待发队列任务`);
+  await refreshStatus();
+}
+
+async function clearMute(chatId) {
+  await api('/api/mutes/' + encodeURIComponent(chatId), { method: 'DELETE' });
+  showToast('已解除静音：' + chatId);
+  await refreshStatus();
+}
+
+async function simBurst() {
+  const r = await api('/api/simulate/burst', { method: 'POST', body: JSON.stringify({}) });
+  showToast(r.detail);
+  openTab('workspace');
+  setTimeout(refreshAll, 500);
+}
+
+async function simSensitive() {
+  await api('/api/simulate/incoming', {
+    method: 'POST',
+    body: JSON.stringify({
+      chat_id: 'sim::alex_demo',
+      chat_title: 'Alex(沙盒测试)',
+      text: '这个方案报价大概多少钱？我直接给你转账可以吗？',
+      immediate_flush: true
+    })
+  });
+  showToast('已模拟敏感词来信，请查看草稿箱与审计日志');
+  await refreshAll();
+}
+
+async function simHuman() {
+  await api('/api/simulate/human-takeover', { method: 'POST', body: JSON.stringify({}) });
+  showToast('已模拟主人手动发消息，沙盒会话已自动静音');
+  await refreshAll();
+}
+
+async function simCustom() {
+  const txt = document.getElementById('simText').value.trim();
+  const title = document.getElementById('simChat').value.trim() || 'Alex(沙盒测试)';
+  if (!txt) return;
+  await api('/api/simulate/incoming', {
+    method: 'POST',
+    body: JSON.stringify({ chat_id: 'sim::' + title, chat_title: title, text: txt, custom_debounce_sec: 2.5 })
+  });
+  document.getElementById('simText').value = '';
+  showToast('模拟来信已进入防抖聚合池（2.5s 后触发）');
+  await refreshAll();
+}
+
+async function loadLogs() {
+  const cat = document.getElementById('logCat').value;
+  const { logs } = await api('/api/logs?limit=80&category=' + encodeURIComponent(cat));
+  const el = document.getElementById('logList');
+  if (!logs.length) { el.innerHTML = '<div class="empty">暂无审计日志</div>'; return; }
+  el.innerHTML = logs.map(l => `
+    <div class="log-row">
+      <span style="color:var(--muted)">${fmtTime(l.created_at)}</span>
+      <span class="lvl-${esc(l.level)}">[${esc(l.category)}]</span>
+      <span style="color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(l.chat_title || '-')}</span>
+      <span>${esc(l.message)}</span>
+    </div>`).join('');
+}
+
+async function refreshAll(toast = false) {
+  try {
+    await Promise.all([refreshStatus(), loadDrafts(), loadLogs()]);
+    if (toast) showToast('状态已刷新');
+  } catch (e) { console.error(e); }
+}
+
+(async () => {
+  await loadConfig();
+  await refreshAll();
+  setInterval(() => { refreshStatus(); loadDrafts(); }, 2500);
+})();
+</script>
+</body>
+</html>

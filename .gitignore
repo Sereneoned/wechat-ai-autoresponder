@@ -1,0 +1,23 @@
+# Python / venv
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local runtime state & personal secrets (never commit!)
+data/
+config.yaml
+*.db
+*.db-shm
+*.db-wal
+*.log
+*.tmp
+.env
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
