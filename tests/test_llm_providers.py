@@ -7,9 +7,18 @@ from typing import Any
 
 import httpx
 
-from app.config import AppConfig, DifyConfig, OpenAICompatConfig, deep_merge_config
-from app.llm.base import trim_reply
+import pytest
+
+from app.config import (
+    AppConfig,
+    DifyConfig,
+    OllamaLocalConfig,
+    OpenAICompatConfig,
+    deep_merge_config,
+)
+from app.llm.base import strip_thinking_tags, trim_reply
 from app.llm.dify import DifyProvider
+from app.llm.ollama_local import OllamaLocalProvider, ollama_manager
 from app.llm.openai_compat import OpenAICompatProvider
 from app.storage import StateStore
 
@@ -24,11 +33,11 @@ class _FakeClient:
     def __exit__(self, *args):
         return False
 
-    def post(self, url: str, headers: dict[str, str], json: dict[str, Any]):
-        return self._handler("POST", url, headers, json)
+    def post(self, url: str, headers: dict[str, str] | None = None, json: dict[str, Any] | None = None):
+        return self._handler("POST", url, headers or {}, json)
 
-    def get(self, url: str, headers: dict[str, str]):
-        return self._handler("GET", url, headers, None)
+    def get(self, url: str, headers: dict[str, str] | None = None):
+        return self._handler("GET", url, headers or {}, None)
 
 
 def test_openai_compat_provider_request_and_trimming(monkeypatch):
@@ -44,7 +53,7 @@ def test_openai_compat_provider_request_and_trimming(monkeypatch):
             request=httpx.Request(method, url),
         )
 
-    monkeypatch.setattr(httpx, "Client", lambda timeout=30.0: _FakeClient(handler))
+    monkeypatch.setattr(httpx, "Client", lambda *a, **kw: _FakeClient(handler))
 
     prov = OpenAICompatProvider(
         OpenAICompatConfig(base_url="https://api.deepseek.com/v1", api_key="sk-secret1234", model="deepseek-chat")
@@ -75,7 +84,7 @@ def test_dify_provider_persists_conversation_id(monkeypatch, tmp_path: Path):
             request=httpx.Request(method, url),
         )
 
-    monkeypatch.setattr(httpx, "Client", lambda timeout=30.0: _FakeClient(handler))
+    monkeypatch.setattr(httpx, "Client", lambda *a, **kw: _FakeClient(handler))
 
     prov = DifyProvider(DifyConfig(base_url="https://api.dify.ai/v1", api_key="app-testkey"), store=store)
     r1 = prov.generate(
@@ -121,3 +130,124 @@ def test_secret_masking_preserved_on_config_merge():
     assert merged_short.llm.dify.api_key == "abc"
 
     assert trim_reply("第一句结束。第二句也很长很长很长很长", 10) == "第一句结束。"
+
+
+def test_strip_thinking_tags_and_truncated_blocks():
+    assert strip_thinking_tags("<think>先分析一下对方意图</think>\n好呀，下午三点见！") == "好呀，下午三点见！"
+    assert strip_thinking_tags("<|think|>internal thoughts<|/think|>收到啦~") == "收到啦~"
+    # Truncated unclosed think block must never leak into WeChat
+    assert strip_thinking_tags("好的没问题<think>这里被截断了一半...") == "好的没问题"
+    assert strip_thinking_tags("<think>只有思考过程没有正文") == ""
+    # Normal Chinese reply stays intact
+    assert trim_reply("没问题，明天上午十点我发你。", 100) == "没问题，明天上午十点我发你。"
+
+
+def test_ollama_local_provider_disables_thinking_and_bypasses_proxy(monkeypatch):
+    seen_payloads: list[dict[str, Any]] = []
+    seen_trust_env: list[bool] = []
+
+    def handler(method, url, headers, body):
+        seen_payloads.append(body)
+        # First request with "think": false returns 400 (simulating older Ollama / non-thinking model)
+        if len(seen_payloads) == 1 and "think" in body:
+            return httpx.Response(400, text="model does not support think", request=httpx.Request(method, url))
+        return httpx.Response(
+            200,
+            json={"message": {"role": "assistant", "content": "<think>我想一下</think>没问题，周末见！"}},
+            request=httpx.Request(method, url),
+        )
+
+    def fake_client(*a, **kw):
+        seen_trust_env.append(kw.get("trust_env", True))
+        return _FakeClient(handler)
+
+    monkeypatch.setattr(httpx, "Client", fake_client)
+
+    prov = OllamaLocalProvider(
+        OllamaLocalConfig(base_url="http://127.0.0.1:11434", model="qwen3.5:4b", disable_thinking=True)
+    )
+    res = prov.generate(
+        chat_id="wxid_demo",
+        chat_title="Alex",
+        incoming_text="周末方便吗？",
+        history=[],
+        system_prompt="自然口语回复",
+        max_reply_chars=120,
+    )
+    assert seen_trust_env == [False]  # Localhost MUST bypass Clash/system HTTP proxy
+    assert len(seen_payloads) == 2
+    assert seen_payloads[0]["think"] is False
+    assert "think" not in seen_payloads[1]
+    assert res.text == "没问题，周末见！"
+    assert res.provider == "ollama_local"
+
+
+def test_ollama_local_rejects_think_only_empty_output(monkeypatch):
+    def handler(method, url, headers, body):
+        return httpx.Response(
+            200,
+            json={"message": {"role": "assistant", "content": "<think>只顾着想了没写正文"}},
+            request=httpx.Request(method, url),
+        )
+
+    monkeypatch.setattr(httpx, "Client", lambda *a, **kw: _FakeClient(handler))
+    prov = OllamaLocalProvider(OllamaLocalConfig(model="qwen3.5:4b"))
+    with pytest.raises(RuntimeError, match="仅输出了思考过程"):
+        prov.generate(
+            chat_id="wxid_demo",
+            chat_title="Alex",
+            incoming_text="在吗",
+            history=[],
+            system_prompt="",
+            max_reply_chars=100,
+        )
+
+
+def test_ollama_health_check_states(monkeypatch):
+    prov = OllamaLocalProvider(OllamaLocalConfig(model="qwen3.5:4b"))
+
+    monkeypatch.setattr(
+        ollama_manager,
+        "inspect",
+        lambda base: {
+            "installed": True,
+            "running": True,
+            "version": "0.40.19",
+            "installed_models": [{"name": "qwen3.5:4b", "size_gb": 3.0}],
+            "recommended_models": [],
+            "pull_state": {},
+        },
+    )
+    assert prov.health_check()["ok"] is True
+
+    monkeypatch.setattr(
+        ollama_manager,
+        "inspect",
+        lambda base: {
+            "installed": True,
+            "running": True,
+            "version": "0.40.19",
+            "installed_models": [],
+            "recommended_models": [],
+            "pull_state": {},
+        },
+    )
+    hc_missing = prov.health_check()
+    assert hc_missing["ok"] is False
+    assert "尚未下载" in hc_missing["detail"]
+
+    monkeypatch.setattr(
+        ollama_manager,
+        "inspect",
+        lambda base: {
+            "installed": True,
+            "running": False,
+            "version": "",
+            "installed_models": [],
+            "recommended_models": [],
+            "pull_state": {},
+        },
+    )
+    hc_stopped = prov.health_check()
+    assert hc_stopped["ok"] is False
+    assert "一键启动" in hc_stopped["detail"]

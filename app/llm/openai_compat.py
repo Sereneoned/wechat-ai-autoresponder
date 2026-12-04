@@ -8,7 +8,8 @@ from typing import Any
 import httpx
 
 from app.config import OpenAICompatConfig
-from app.llm.base import LLMProvider, LLMReply, trim_reply
+from app.llm.base import LLMProvider, LLMReply, strip_thinking_tags, trim_reply
+from app.llm.ollama_local import is_local_url
 
 
 class OpenAICompatProvider(LLMProvider):
@@ -65,7 +66,7 @@ class OpenAICompatProvider(LLMProvider):
 
         t0 = time.perf_counter()
         url = self._endpoint("/chat/completions")
-        with httpx.Client(timeout=self.timeout_sec) as client:
+        with httpx.Client(timeout=self.timeout_sec, trust_env=not is_local_url(url)) as client:
             resp = client.post(url, headers=self._headers(), json=payload)
             resp.raise_for_status()
             data = resp.json()
@@ -74,9 +75,14 @@ class OpenAICompatProvider(LLMProvider):
         choices = data.get("choices") or []
         if not choices:
             raise RuntimeError(f"OpenAI-compatible response missing choices: {data}")
-        content = (choices[0].get("message") or {}).get("content") or ""
+        raw_content = (choices[0].get("message") or {}).get("content") or ""
+        cleaned = strip_thinking_tags(raw_content)
+        if not cleaned:
+            raise RuntimeError(
+                f"模型「{self.cfg.model}」仅返回了空白或内部思考过程，请检查模型配置或增大 max_tokens。"
+            )
         return LLMReply(
-            text=trim_reply(content, max_reply_chars),
+            text=trim_reply(cleaned, max_reply_chars),
             elapsed_sec=elapsed,
             provider=self.name,
             model=self.cfg.model,
@@ -93,7 +99,10 @@ class OpenAICompatProvider(LLMProvider):
             }
         url = self._endpoint("/models")
         try:
-            with httpx.Client(timeout=min(10.0, self.timeout_sec)) as client:
+            with httpx.Client(
+                timeout=min(10.0, self.timeout_sec),
+                trust_env=not is_local_url(url),
+            ) as client:
                 resp = client.get(url, headers=self._headers())
             if resp.status_code < 400:
                 return {

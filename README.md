@@ -11,7 +11,7 @@
 [![Zero-Hook](https://img.shields.io/badge/WeChat%204.x-Zero--Hook%20%2F%20No%20Protocol%20Crack-16A34A)](#一为什么做这个项目)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-[GitHub 仓库](https://github.com/Sereneoned/wechat-ai-autoresponder) · [Gitee 镜像](https://gitee.com/Sereneoned/wechat-ai-autoresponder) · [配套只读插件 wechat-readonly](https://github.com/Sereneoned/wechat-readonly-mcp) · [作者主页](https://sereneoned.github.io/Serene/)
+[GitHub 仓库](https://github.com/Sereneoned/wechat-ai-autoresponder) · [Gitee 镜像](https://gitee.com/Sereneoned/wechat-ai-autoresponder) · [💻 本地免费小模型教程（Ollama）](docs/LOCAL_MODEL_GUIDE.md) · [配套只读插件 wechat-readonly](https://github.com/Sereneoned/wechat-readonly-mcp) · [作者主页](https://sereneoned.github.io/Serene/)
 
 </div>
 
@@ -66,9 +66,15 @@
   3. **桌面发送连败防串台熔断**：发送校验连续失败 `2` 次立刻全局急停；同时发送失败的草稿会自动退回“待审”状态并附带失败原因，绝不丢失。
   4. **敏感业务词降级保护**：无论是对方来信还是 AI 生成的回复，只要命中 `转账 / 收款 / 打款 / 银行卡 / 合同 / 报价 / 退款 / 投诉 / 密码 / 验证码` 等关键词，**即使在全自动模式下也会强制降级为人工草稿审批**。
 
-### 5. 多引擎 AI 大脑 + Apple 液态玻璃风格“零黑话”中文控制台
-- 原生支持 **OpenAI 兼容接口**（DeepSeek / OpenAI / 硅基流动 / 本地 Ollama）、**Dify Chat-Messages 工作流**（按会话持久化 `conversation_id`，无缝挂载企业/个人知识库）与 **零费用本地模拟体验（`mock_echo`）**。
-- 专为**非技术普通用户**打造的 Apple Liquid Glass 亮色毛玻璃大圆角控制台（`http://127.0.0.1:8765`），彻底去掉晦涩英文参数，划分为 5 个直白清晰的面板：**「消息审核」**（直接改字再发）、**「允许回复谁」**（白名单与“你一说话 AI 就自动闭嘴”避让状态）、**「AI 性格与连接」**（内置 3 套语气模板一键套用、API 密钥自动脱敏）、**「回复节奏与安全」**（提供**超稳保守 / 日常均衡 / 高效辅助**三档一键省心预设，进阶参数默认折叠）、**「放心试玩与记录」**（零风险沙盒演练与全中文运行日志）。
+### 5. 云端 API + 本地免费小模型双模式 & Apple 液态玻璃“零黑话”控制台
+- **自由切换云端与本地**：在控制台 **「AI 性格与连接」** 里提供四张可视化模式卡片，一键切换：
+  - **☁️ 云端大模型 API**：内置 DeepSeek / 硅基流动 / OpenAI 快捷填入，API Key 自动脱敏；
+  - **💻 本地免费小模型（Ollama）**：**零费用、聊天记录不出电脑**，控制台内置 **[Ollama 官网下载直链](https://ollama.com/download)**、自动检测本机运行状态、一键拉起后台服务、推荐中文小模型（`qwen3.5:4b` / `qwen3:8b` / `gemma4:e4b` / `qwen2.5:3b`）一键后台下载与进度条、强制绕过本地代理（防 Clash 502）、默认关闭慢思考并双层清洗 `<think>` 标签（绝不把内心戏发进微信）；
+  - **📚 Dify 知识库工作流**（按会话持久化 `conversation_id`）与 **🧪 免费模拟体验（`mock_echo`）**；
+  - 内置 **「💬 试聊一句」** 功能：选好模型立刻发一句话测试真实回复质量与耗时，全程不碰微信。
+- 专为**非技术普通用户**打造的 Apple Liquid Glass 亮色毛玻璃大圆角控制台（`http://127.0.0.1:8765`），彻底去掉晦涩英文参数，划分为 5 个直白清晰的面板：**「消息审核」**（直接改字再发）、**「允许回复谁」**（白名单与“你一说话 AI 就自动闭嘴”避让状态）、**「AI 性格与连接」**（云端 API / 本地小模型一键切换 + 3 套语气模板 + 实时试聊）、**「回复节奏与安全」**（提供**超稳保守 / 日常均衡 / 高效辅助**三档一键省心预设，进阶参数默认折叠）、**「放心试玩与记录」**（零风险沙盒演练与全中文运行日志）。
+
+> 💡 **零费用本地跑教程**：想不买 API Key 直接在自己电脑上跑自然流畅的中文小模型？请直接看保姆级指南 👉 **[本地免费小模型使用教程（docs/LOCAL_MODEL_GUIDE.md）](docs/LOCAL_MODEL_GUIDE.md)**（内含 [Ollama 官网直链](https://ollama.com/download)、按内存选模型表、C 盘改 D 盘、代理冲突、首条冷加载等全套避坑解答）。
 
 ---
 
@@ -114,7 +120,10 @@ Copy-Item config.example.yaml config.yaml
 
 ### 零风险体验三步走（推荐先演练再接真人）
 1. 打开控制台后，直接切到 **「放心试玩与记录」**，依次点击“① 模拟好友连发 3 句话”、“② 模拟对方问「报价 + 转账」”、“③ 模拟你自己插话接管”，体验防抖合并、敏感词自动降级审批与人工接管避让（**全程不碰真实微信**）。
-2. 在 **「AI 性格与连接」** 中填入你的 DeepSeek / OpenAI / Dify 密钥（支持通过环境变量 `WX_OPENAI_API_KEY` / `WX_DIFY_API_KEY` 注入，不落盘），点一下“测一下能不能连上”；还可以在 **「回复节奏与安全」** 里直接一键选好“超稳保守 / 日常均衡 / 高效辅助”预设。
+2. 在 **「AI 性格与连接」** 中二选一：
+   - **想零费用本地运行**：点选 **「💻 本地免费小模型」** → 点面板内直链前往 [Ollama 官网](https://ollama.com/download) 安装 → 点 **「⚡ 一键启动」** 并 **「一键下载 `qwen3.5:4b`」** → 点下方 **「发一句试试」** 亲眼验收回复质量（详见 [本地免费小模型教程](docs/LOCAL_MODEL_GUIDE.md)）；
+   - **想用云端大模型**：点选 **「☁️ 云端大模型 API」**，快捷填入 DeepSeek / OpenAI / Dify 密钥（也支持环境变量 `WX_OPENAI_API_KEY` / `WX_DIFY_API_KEY` 不落盘），点“测一下能不能连上”。
+   - 顺便在 **「回复节奏与安全」** 里一键选好“超稳保守 / 日常均衡 / 高效辅助”预设。
 3. 展开微信主窗口（不要缩进系统托盘），先用默认的 **人工先看再发** 模式仅把自己的小号或测试群加入白名单试跑两天，确认顺手后再决定是否切换到 **白名单自动回**。
 
 ---
@@ -144,16 +153,20 @@ wechat-ai-autoresponder/
 │   │   ├── local_db_listener.py   # 适配器 A：复用本机 wechat-readonly 只读库
 │   │   └── uia_listener.py        # 适配器 B：纯 Windows UIA 红点与 @我 监听
 │   ├── llm/
-│   │   ├── openai_compat.py       # OpenAI / DeepSeek / 硅基流动 / Ollama 适配
+│   │   ├── base.py                # 统一接口 + <think>/<|think|> 思考标签双层清洗器
+│   │   ├── openai_compat.py       # 云端 API（DeepSeek / OpenAI / 硅基流动，本机自动绕过代理）
+│   │   ├── ollama_local.py        # 本地 Ollama 引擎（自动探测/启动/后台拉模/关闭慢思考）
 │   │   ├── dify.py                # Dify Chat-Messages API（持久化 conversation_id）
 │   │   └── factory.py             # 提供商工厂 + 零费用本地 MockEchoProvider
 │   ├── sender/
 │   │   ├── wechat_uia_sender.py   # PID 绑定 + 标题强校验 + 输入框定位 + 剪贴板还原发送器
 │   │   └── dry_run.py             # Dry-Run 无侵入演练发送器
 │   └── web/
-│       └── index.html             # 单文件零前端构建依赖的 Web 可视化控制台
-├── docs/images/                   # 封面图、架构图与控制台实拍
-├── tests/                         # 17 项端到端与边界单元测试
+│       └── index.html             # 单文件 Apple 液态玻璃零黑话控制台
+├── docs/
+│   ├── LOCAL_MODEL_GUIDE.md       # 本地免费小模型（Ollama）保姆级安装与避坑教程
+│   └── images/                    # 封面图、架构图与控制台实拍
+├── tests/                         # 21 项端到端、本地模型清洗与边界单元测试
 ├── config.example.yaml            # 完整注释的配置模板（无个人敏感路径/密钥）
 ├── requirements.txt
 └── start.ps1                      # Windows 一键启动脚本（端口就绪后再开浏览器）

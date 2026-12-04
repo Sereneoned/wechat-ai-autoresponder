@@ -8,6 +8,7 @@ from typing import Any
 from app.config import LLMConfig
 from app.llm.base import LLMProvider, LLMReply, trim_reply
 from app.llm.dify import DifyProvider
+from app.llm.ollama_local import OllamaLocalProvider
 from app.llm.openai_compat import OpenAICompatProvider
 from app.storage import StateStore
 
@@ -49,6 +50,8 @@ class MockEchoProvider(LLMProvider):
 
 
 def build_llm_provider(cfg: LLMConfig, store: StateStore) -> LLMProvider:
+    if cfg.provider == "ollama_local":
+        return OllamaLocalProvider(cfg.ollama_local, timeout_sec=cfg.timeout_sec)
     if cfg.provider == "dify":
         return DifyProvider(cfg.dify, store=store, timeout_sec=cfg.timeout_sec)
     if cfg.provider == "mock_echo":

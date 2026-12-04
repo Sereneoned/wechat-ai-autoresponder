@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.engine import AutoResponderEngine
+from app.llm.ollama_local import ollama_manager
 from app.models import IncomingMessage
 
 router = APIRouter(prefix="/api")
@@ -58,6 +59,20 @@ class SimulateHumanPayload(BaseModel):
     chat_id: str = "sim::alex_demo"
     chat_title: str = "Alex(沙盒测试)"
     text: str = "我本人来回复啦，AI 先静音休息一下"
+
+
+class OllamaPullPayload(BaseModel):
+    model: str = Field(..., min_length=1)
+    base_url: str | None = None
+
+
+class OllamaStartPayload(BaseModel):
+    base_url: str | None = None
+
+
+class PreviewReplyPayload(BaseModel):
+    text: str = Field(..., min_length=1)
+    chat_title: str = "好友(试聊预览)"
 
 
 def _eng(request: Request) -> AutoResponderEngine:
@@ -182,6 +197,32 @@ def remove_whitelist(payload: WhitelistPayload, request: Request) -> dict[str, A
 @router.post("/health/llm")
 def test_llm(request: Request) -> dict[str, Any]:
     return _eng(request).llm.health_check()
+
+
+@router.get("/ollama/status")
+def get_ollama_status(request: Request, base_url: str = "") -> dict[str, Any]:
+    url = base_url.strip() or _eng(request).config.llm.ollama_local.base_url
+    return ollama_manager.inspect(url)
+
+
+@router.post("/ollama/start")
+def start_ollama(payload: OllamaStartPayload, request: Request) -> dict[str, Any]:
+    url = (payload.base_url or "").strip() or _eng(request).config.llm.ollama_local.base_url
+    return ollama_manager.start_server(url)
+
+
+@router.post("/ollama/pull")
+def pull_ollama_model(payload: OllamaPullPayload, request: Request) -> dict[str, Any]:
+    url = (payload.base_url or "").strip() or _eng(request).config.llm.ollama_local.base_url
+    return ollama_manager.start_pull(payload.model, base_url=url)
+
+
+@router.post("/llm/preview-reply")
+def preview_llm_reply(payload: PreviewReplyPayload, request: Request) -> dict[str, Any]:
+    try:
+        return _eng(request).preview_reply(payload.text, chat_title=payload.chat_title)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/simulate/incoming")

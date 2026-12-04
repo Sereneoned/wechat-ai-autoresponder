@@ -134,6 +134,16 @@ class OpenAICompatConfig(BaseModel):
     max_tokens: int = Field(default=512, ge=32, le=4096)
 
 
+class OllamaLocalConfig(BaseModel):
+    base_url: str = "http://127.0.0.1:11434"
+    model: str = "qwen3.5:4b"
+    disable_thinking: bool = True
+    keep_alive: str = "10m"
+    num_ctx: int = Field(default=4096, ge=512, le=32768)
+    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    max_tokens: int = Field(default=256, ge=32, le=4096)
+
+
 class DifyConfig(BaseModel):
     base_url: str = "https://api.dify.ai/v1"
     api_key: str = ""
@@ -141,7 +151,7 @@ class DifyConfig(BaseModel):
 
 
 class LLMConfig(BaseModel):
-    provider: Literal["openai_compat", "dify", "mock_echo"] = "openai_compat"
+    provider: Literal["openai_compat", "ollama_local", "dify", "mock_echo"] = "openai_compat"
     timeout_sec: float = Field(default=45.0, ge=5.0, le=180.0)
     context_window_messages: int = Field(default=10, ge=1, le=40)
     max_reply_chars: int = Field(default=280, ge=20, le=2000)
@@ -151,6 +161,7 @@ class LLMConfig(BaseModel):
         "如果对方涉及价格承诺、转账付款、重要决策或你无法确定的信息，请委婉告知“我稍后确认一下再回复你”。"
     )
     openai_compat: OpenAICompatConfig = Field(default_factory=OpenAICompatConfig)
+    ollama_local: OllamaLocalConfig = Field(default_factory=OllamaLocalConfig)
     dify: DifyConfig = Field(default_factory=DifyConfig)
 
 

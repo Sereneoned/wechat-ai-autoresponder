@@ -81,11 +81,19 @@ def test_full_api_lifecycle(tmp_path: Path):
             r_clr = client.delete("/api/mutes/sim::alex")
             assert r_clr.json()["cleared"] is True
 
-            # 7. Pause / Resume / Mode Switch / LLM Health / Logs
+            # 7. Pause / Resume / Mode Switch / LLM Health / Preview Reply / Ollama Status / Logs
             assert client.post("/api/control/pause", json={"reason": "test"}).json()["paused"] is True
             assert client.post("/api/control/resume").json()["paused"] is False
             assert client.post("/api/control/mode", json={"mode": "dry_run"}).json()["mode"] == "dry_run"
             assert client.post("/api/health/llm").json()["ok"] is True
+            r_prev = client.post("/api/llm/preview-reply", json={"text": "在吗，周末方便聊聊吗？"})
+            assert r_prev.status_code == 200
+            assert r_prev.json()["ok"] is True
+            assert "在吗" in r_prev.json()["reply"]
+            r_ol = client.get("/api/ollama/status")
+            assert r_ol.status_code == 200
+            assert r_ol.json()["download_url"] == "https://ollama.com/download"
+            assert len(r_ol.json()["recommended_models"]) >= 3
             assert len(client.get("/api/logs").json()["logs"]) > 0
     finally:
         eng.stop()

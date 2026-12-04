@@ -757,6 +757,16 @@ class AutoResponderEngine:
                 for j in self._outbox
             ]
 
+        llm_cfg = self.config.llm
+        if llm_cfg.provider == "ollama_local":
+            llm_model = llm_cfg.ollama_local.model
+        elif llm_cfg.provider == "openai_compat":
+            llm_model = llm_cfg.openai_compat.model
+        elif llm_cfg.provider == "dify":
+            llm_model = "dify-app"
+        else:
+            llm_model = "mock-sandbox-v1"
+
         return {
             "uptime_sec": int(now - self._started_at),
             "mode": self.config.mode,
@@ -764,11 +774,30 @@ class AutoResponderEngine:
             "active_hours_ok": self.delay_engine.is_within_active_hours(),
             "listener": self.listener.health(),
             "sender": self.real_sender.probe(),
-            "llm_provider": self.config.llm.provider,
+            "llm_provider": llm_cfg.provider,
+            "llm_model": llm_model,
             "rate_limit": self.rate_limiter.snapshot(now=now),
             "debouncing": debouncing,
             "outbox": queued,
             "currently_sending": self._currently_sending,
             "pending_drafts_count": len(self.store.list_drafts(status="pending", limit=200)),
             "recent_sent": self.store.recent_sent_events(limit=15),
+        }
+
+    def preview_reply(self, text: str, chat_title: str = "试聊好友") -> dict[str, Any]:
+        """Run a one-shot safe preview reply using the active LLM without touching WeChat or drafts."""
+        reply = self.llm.generate(
+            chat_id="preview::sandbox",
+            chat_title=chat_title,
+            incoming_text=text.strip(),
+            history=[],
+            system_prompt=self.config.llm.system_prompt,
+            max_reply_chars=self.config.llm.max_reply_chars,
+        )
+        return {
+            "ok": True,
+            "reply": reply.text,
+            "elapsed_sec": round(reply.elapsed_sec, 2),
+            "provider": reply.provider,
+            "model": reply.model,
         }

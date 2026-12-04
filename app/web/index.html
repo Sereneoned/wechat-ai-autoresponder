@@ -645,6 +645,128 @@
       line-height: 1.5;
     }
 
+    /* AI Provider Mode Selector Cards */
+    .provider-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+
+    @media (max-width: 640px) {
+      .provider-grid { grid-template-columns: 1fr; }
+    }
+
+    .provider-card {
+      text-align: left;
+      background: rgba(255, 255, 255, 0.84);
+      border: 1.5px solid var(--stroke);
+      border-radius: var(--radius-lg);
+      padding: 13px 14px;
+      cursor: pointer;
+      transition: all 0.2s var(--ease);
+      font-family: inherit;
+    }
+
+    .provider-card:hover {
+      border-color: var(--blue);
+      transform: translateY(-1px);
+      box-shadow: 0 8px 20px rgba(0, 113, 227, 0.09);
+    }
+
+    .provider-card.selected {
+      border-color: var(--blue);
+      background: linear-gradient(180deg, rgba(0, 113, 227, 0.08), rgba(255, 255, 255, 0.96));
+      box-shadow: 0 6px 18px rgba(0, 113, 227, 0.11);
+    }
+
+    .provider-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 4px;
+    }
+
+    .provider-card-sub {
+      font-size: 11.5px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    .provider-pane { display: none; }
+    .provider-pane.active { display: block; animation: fadeSlide 0.2s var(--ease); }
+
+    .ollama-banner {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 14px;
+      border-radius: var(--radius-md);
+      background: rgba(255, 255, 255, 0.88);
+      border: 1px solid var(--stroke);
+      margin-bottom: 12px;
+    }
+
+    .rec-model-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin: 10px 0 12px;
+    }
+
+    @media (max-width: 640px) {
+      .rec-model-grid { grid-template-columns: 1fr; }
+    }
+
+    .rec-model-card {
+      background: rgba(255, 255, 255, 0.86);
+      border: 1px solid var(--stroke);
+      border-radius: var(--radius-md);
+      padding: 11px 12px;
+      transition: border-color 0.18s;
+    }
+
+    .rec-model-card.active-model {
+      border-color: var(--blue);
+      background: linear-gradient(180deg, rgba(0, 113, 227, 0.06), rgba(255, 255, 255, 0.96));
+    }
+
+    .preview-reply-box {
+      margin-top: 10px;
+      padding: 12px 14px;
+      border-radius: 16px 16px 6px 16px;
+      background: linear-gradient(180deg, rgba(52, 199, 89, 0.13), rgba(52, 199, 89, 0.07));
+      border: 1px solid rgba(52, 199, 89, 0.26);
+      font-size: 13.5px;
+      color: var(--ink);
+      line-height: 1.6;
+      white-space: pre-wrap;
+    }
+
+    .faq-list {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 12.5px;
+      color: var(--ink-secondary);
+      line-height: 1.75;
+    }
+
+    .faq-list li { margin-bottom: 6px; }
+    .faq-list code {
+      background: rgba(15, 23, 42, 0.06);
+      padding: 1px 5px;
+      border-radius: 5px;
+      font-size: 11.5px;
+    }
+
+    a.btn { text-decoration: none; }
+
     /* Whitelist Chips */
     .chip-list {
       display: flex;
@@ -1015,17 +1137,157 @@
           <h2>AI 大脑与说话风格</h2>
           <button class="btn btn-sm" onclick="testLLM()">测一下能不能连上</button>
         </div>
-        <p class="card-desc">填入你的 DeepSeek、OpenAI 或 Dify 密钥就能用；如果只是先体验流程，选“免费模拟体验”无需填 Key。</p>
+        <p class="card-desc">自由选择 <strong>云端大模型 API</strong>（更聪明）或 <strong>本地免费小模型</strong>（零费用、聊天记录不出电脑），随时一键切换。</p>
 
-        <div class="form-grid">
-          <div class="field">
-            <label>使用哪种 AI 引擎</label>
-            <select id="m_provider">
-              <option value="openai_compat">DeepSeek / OpenAI 等通用大模型（推荐）</option>
-              <option value="dify">Dify 知识库工作流</option>
-              <option value="mock_echo">免费模拟体验（不消耗额度）</option>
-            </select>
+        <input id="m_provider" type="hidden" value="openai_compat" />
+        <div class="provider-grid" role="radiogroup" aria-label="选择 AI 运行方式">
+          <button type="button" class="provider-card" id="pcard-openai_compat" onclick="selectProvider('openai_compat')">
+            <div class="provider-card-head">
+              <span>☁️ 云端大模型 API</span>
+              <span class="pill info">效果最稳</span>
+            </div>
+            <div class="provider-card-sub">接 DeepSeek / OpenAI / 硅基流动，不吃本机内存，回复更聪明。</div>
+          </button>
+
+          <button type="button" class="provider-card" id="pcard-ollama_local" onclick="selectProvider('ollama_local')">
+            <div class="provider-card-head">
+              <span>💻 本地免费小模型</span>
+              <span class="pill ok">零费用 · 隐私</span>
+            </div>
+            <div class="provider-card-sub">通过 Ollama 在本机运行 Qwen 3.5 / Gemma 4，无需 API Key。</div>
+          </button>
+
+          <button type="button" class="provider-card" id="pcard-dify" onclick="selectProvider('dify')">
+            <div class="provider-card-head">
+              <span>📚 知识库工作流</span>
+              <span class="pill">Dify</span>
+            </div>
+            <div class="provider-card-sub">挂接企业/产品知识库文档，适合标准咨询和客服问答。</div>
+          </button>
+
+          <button type="button" class="provider-card" id="pcard-mock_echo" onclick="selectProvider('mock_echo')">
+            <div class="provider-card-head">
+              <span>🧪 免费模拟体验</span>
+              <span class="pill">零配置</span>
+            </div>
+            <div class="provider-card-sub">不联网、不装模型，先零风险熟悉审核与防抖流程。</div>
+          </button>
+        </div>
+
+        <!-- Pane 1: Cloud API -->
+        <div id="pane-openai_compat" class="provider-pane">
+          <div class="item-card">
+            <div class="card-head" style="margin-bottom:8px">
+              <strong style="font-size:13.5px">☁️ 云端大模型设置</strong>
+              <span class="pill info">点下方快捷填入地址</span>
+            </div>
+            <div class="style-pills" style="margin-bottom:12px">
+              <button type="button" class="style-pill" onclick="fillCloudPreset('deepseek')">DeepSeek 官方</button>
+              <button type="button" class="style-pill" onclick="fillCloudPreset('siliconflow')">硅基流动</button>
+              <button type="button" class="style-pill" onclick="fillCloudPreset('openai')">OpenAI 官方</button>
+            </div>
+            <div class="form-grid">
+              <div class="field"><label>接口地址 (Base URL)</label><input id="m_oai_url" type="text" placeholder="https://api.deepseek.com/v1" /></div>
+              <div class="field"><label>模型名称</label><input id="m_oai_model" type="text" placeholder="deepseek-chat" /></div>
+              <div class="field"><label>API 密钥（界面自动打码隐藏）</label><input id="m_oai_key" type="password" placeholder="粘贴你的 sk-... 密钥" /></div>
+            </div>
           </div>
+        </div>
+
+        <!-- Pane 2: Local Free Small Model (Ollama) -->
+        <div id="pane-ollama_local" class="provider-pane">
+          <div class="item-card">
+            <div class="card-head" style="margin-bottom:10px">
+              <strong style="font-size:13.5px">💻 本地免费小模型（Ollama）</strong>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <a class="btn btn-sm btn-primary" href="https://ollama.com/download" target="_blank" rel="noopener noreferrer">⬇️ 官网直链下载 Ollama</a>
+                <a class="btn btn-sm" href="https://ollama.com/library" target="_blank" rel="noopener noreferrer">官方模型库</a>
+                <button type="button" class="btn btn-sm" onclick="refreshOllamaStatus(true)">刷新检测</button>
+              </div>
+            </div>
+
+            <div id="ollamaStatusBanner" class="ollama-banner">
+              <div style="font-size:12.5px;color:var(--muted)">正在检测本机 Ollama 运行状态...</div>
+            </div>
+
+            <div id="ollamaPullBox" class="ollama-banner" style="display:none;flex-direction:column;align-items:stretch;gap:6px">
+              <div style="display:flex;justify-content:space-between;font-size:12.5px">
+                <strong id="ollamaPullTitle">正在下载模型...</strong>
+                <span id="ollamaPullPct" class="pill info">0%</span>
+              </div>
+              <div class="bar"><span id="ollamaPullBar" style="width:0%"></span></div>
+              <div id="ollamaPullDesc" style="font-size:11.5px;color:var(--muted)">支持断点续传，下载期间可正常浏览页面</div>
+            </div>
+
+            <div id="ollamaInstalledWrap" style="display:none;margin-bottom:10px">
+              <div style="font-size:12px;font-weight:600;color:var(--ink-secondary);margin-bottom:6px">你电脑里已经下载好的本地模型（点一下直接选用）：</div>
+              <div id="ollamaInstalledList" class="style-pills"></div>
+            </div>
+
+            <div style="font-size:12px;font-weight:600;color:var(--ink-secondary);margin-top:4px">推荐的中文聊天本地小模型（零 API 费用）：</div>
+            <div id="ollamaRecGrid" class="rec-model-grid"></div>
+
+            <div class="form-grid" style="margin-top:6px">
+              <div class="field">
+                <label>当前选用的本地模型名</label>
+                <input id="m_ollama_model" type="text" placeholder="例如：qwen3.5:4b" />
+                <div class="field-hint">可直接选上方卡片，或手动输入任何 Ollama 模型名。</div>
+              </div>
+              <div class="field">
+                <label>关闭慢思考模式（强力推荐）</label>
+                <select id="m_ollama_nothink">
+                  <option value="true">开启（2–5 秒快速回复，绝不泄露内心戏）</option>
+                  <option value="false">关闭（允许深度推理，但回复会变慢）</option>
+                </select>
+                <div class="field-hint">即使关闭，系统仍内置正则清洗兜底，绝不把 &lt;think&gt; 发给好友。</div>
+              </div>
+            </div>
+
+            <details class="advanced-box" style="margin-top:12px">
+              <summary>本地模型进阶参数（服务地址 / 内存保活 / 上下文）</summary>
+              <div class="form-grid">
+                <div class="field"><label>Ollama 服务地址</label><input id="m_ollama_url" type="text" placeholder="http://127.0.0.1:11434" /></div>
+                <div class="field"><label>内存保活时长（免重复加载）</label><input id="m_ollama_keepalive" type="text" placeholder="10m" /></div>
+                <div class="field"><label>上下文窗口大小 (num_ctx)</label><input id="m_ollama_ctx" type="number" min="512" max="32768" step="512" /></div>
+              </div>
+            </details>
+
+            <details class="advanced-box" style="margin-top:10px">
+              <summary>新手使用本地小模型常见问题与避坑自查</summary>
+              <ul class="faq-list">
+                <li><strong>电脑开了代理软件会连不上吗？</strong> 不会！本系统访问 <code>127.0.0.1:11434</code> 时已强制绕过系统代理，避免 Clash/v2ray 导致 502 报错。</li>
+                <li><strong>第一条回复等了十几秒正常吗？</strong> 正常，首次需要把 3–5 GB 模型加载进内存；已默认开启 <code>10m</code> 内存保活，后续对话只需 2–5 秒。</li>
+                <li><strong>C 盘空间不够怎么办？</strong> 在 Windows 环境变量里新建 <code>OLLAMA_MODELS=D:\OllamaModels</code> 并重启 Ollama，模型就会改存到 D 盘。</li>
+                <li><strong>下载中断或太慢怎么办？</strong> Ollama 原生支持断点续传，重新点一次「一键下载」会从断点接着下；老电脑建议先试体积仅 1.9 GB 的 <code>qwen2.5:3b</code>。</li>
+                <li><strong>电脑风扇响或内存吃紧？</strong> 在上方把模型换成 <code>qwen3.5:4b</code> 或 <code>qwen2.5:3b</code>，并把上下文调为 <code>2048</code>、保活改为 <code>3m</code>。</li>
+              </ul>
+            </details>
+          </div>
+        </div>
+
+        <!-- Pane 3: Dify -->
+        <div id="pane-dify" class="provider-pane">
+          <div class="item-card">
+            <strong style="font-size:13.5px;display:block;margin-bottom:10px">📚 Dify 知识库工作流设置</strong>
+            <div class="form-grid">
+              <div class="field"><label>Dify 地址</label><input id="m_dify_url" type="text" placeholder="https://api.dify.ai/v1" /></div>
+              <div class="field"><label>Dify 应用密钥</label><input id="m_dify_key" type="password" placeholder="粘贴 app-... 密钥" /></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Pane 4: Mock -->
+        <div id="pane-mock_echo" class="provider-pane">
+          <div class="item-card" style="background:rgba(52,199,89,0.06);border-color:rgba(52,199,89,0.22)">
+            <strong style="font-size:13.5px;color:var(--green);display:block;margin-bottom:4px">🧪 当前为免费模拟体验模式</strong>
+            <div style="font-size:12.5px;color:var(--ink-secondary);line-height:1.6">
+              不需要填写 API Key 也不需要下载本地模型，适合在「放心试玩与记录」里体验合并连发、敏感词拦截和人工审核。准备正式使用时，直接点击上方「☁️ 云端大模型 API」或「💻 本地免费小模型」切换即可。
+            </div>
+          </div>
+        </div>
+
+        <hr class="divider" />
+        <div class="form-grid">
           <div class="field">
             <label>记住最近几句聊天</label>
             <input id="m_ctx" type="number" min="1" max="40" />
@@ -1034,21 +1296,6 @@
             <label>每次回复最多多少字</label>
             <input id="m_maxc" type="number" min="20" max="2000" />
           </div>
-        </div>
-
-        <hr class="divider" />
-        <strong style="font-size:13.5px;display:block;margin-bottom:10px">通用大模型设置（DeepSeek / OpenAI / 硅基流动 / 本地 Ollama）</strong>
-        <div class="form-grid">
-          <div class="field"><label>接口地址 (Base URL)</label><input id="m_oai_url" type="text" /></div>
-          <div class="field"><label>模型名称</label><input id="m_oai_model" type="text" /></div>
-          <div class="field"><label>API 密钥（界面自动打码隐藏）</label><input id="m_oai_key" type="password" placeholder="粘贴你的 sk-... 密钥" /></div>
-        </div>
-
-        <hr class="divider" />
-        <strong style="font-size:13.5px;display:block;margin-bottom:10px">如果用 Dify 知识库（可选）</strong>
-        <div class="form-grid">
-          <div class="field"><label>Dify 地址</label><input id="m_dify_url" type="text" /></div>
-          <div class="field"><label>Dify 应用密钥</label><input id="m_dify_key" type="password" placeholder="粘贴 app-... 密钥" /></div>
         </div>
 
         <div class="field" style="margin-top:14px">
@@ -1063,7 +1310,19 @@
 
         <div class="row-actions">
           <button class="btn btn-primary" onclick="saveModelAndListener()">保存全部连接设置</button>
+          <button class="btn" onclick="testLLM()">测一下能不能连上</button>
           <span id="llmHealthBadge" class="kpi-sub"></span>
+        </div>
+
+        <hr class="divider" />
+        <div class="item-card" style="margin-bottom:0">
+          <strong style="font-size:13.5px;display:block;margin-bottom:6px">💬 试聊一句，亲眼看当前 AI 回得像不像真人</strong>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:10px">会自动保存上方刚选好的模型设置并试回一句，全程不触碰微信也不产生草稿。</div>
+          <div class="row-actions" style="margin-top:0">
+            <input id="previewInput" type="text" value="在吗，周末下午方便一起喝杯咖啡聊下最近的项目吗？" style="flex:1;min-width:200px" />
+            <button id="previewBtn" type="button" class="btn btn-green" onclick="runPreviewReply()">发一句试试</button>
+          </div>
+          <div id="previewResult" style="display:none"></div>
         </div>
       </div>
 
@@ -1270,10 +1529,13 @@ const CAT_LABELS = {
 };
 
 const PROVIDER_LABELS = {
-  openai_compat: 'DeepSeek / 通用大模型',
+  openai_compat: '云端 API',
+  ollama_local: '本地免费小模型',
   dify: 'Dify 知识库',
   mock_echo: '免费模拟体验',
 };
+let ollamaPullTimer = null;
+let lastOllamaStatus = null;
 
 const MODE_LABELS = {
   draft_approval: '人工先看再发',
@@ -1340,6 +1602,9 @@ function openTab(name) {
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
   if (name === 'whitelist') loadSessions().catch(() => {});
+  if (name === 'models' && document.getElementById('m_provider').value === 'ollama_local') {
+    refreshOllamaStatus(false).catch(() => {});
+  }
   if (name === 'sandbox') loadLogs().catch(() => {});
 }
 
@@ -1385,8 +1650,9 @@ async function refreshStatus() {
   const ah = document.getElementById('kpiActiveHours');
   ah.textContent = s.active_hours_ok ? '工作时段内' : '休息时段(仅存草稿)';
   ah.className = 'pill ' + (s.active_hours_ok ? 'ok' : 'warn');
+  const modelSuffix = s.llm_model && s.llm_provider !== 'mock_echo' ? ` (${s.llm_model})` : '';
   document.getElementById('kpiRestSub').textContent =
-    `当前 AI：${PROVIDER_LABELS[s.llm_provider] || s.llm_provider} · 异常重试 ${rl.consecutive_failures}/${rl.max_consecutive_send_failures}`;
+    `当前 AI：${PROVIDER_LABELS[s.llm_provider] || s.llm_provider}${modelSuffix} · 异常重试 ${rl.consecutive_failures}/${rl.max_consecutive_send_failures}`;
 
   const lp = document.getElementById('kpiListenerPill');
   lp.textContent = s.listener.ok ? '已连接' : '待展开微信';
@@ -1602,12 +1868,18 @@ async function loadConfig() {
   highlightPreset(r.global_daily_max);
 
   const m = c.llm;
-  document.getElementById('m_provider').value = m.provider;
+  selectProvider(m.provider || 'openai_compat', false);
   document.getElementById('m_ctx').value = m.context_window_messages;
   document.getElementById('m_maxc').value = m.max_reply_chars;
   document.getElementById('m_oai_url').value = m.openai_compat.base_url;
   document.getElementById('m_oai_model').value = m.openai_compat.model;
   document.getElementById('m_oai_key').value = m.openai_compat.api_key || '';
+  const ol = m.ollama_local || {};
+  document.getElementById('m_ollama_url').value = ol.base_url || 'http://127.0.0.1:11434';
+  document.getElementById('m_ollama_model').value = ol.model || 'qwen3.5:4b';
+  document.getElementById('m_ollama_nothink').value = String(ol.disable_thinking !== false);
+  document.getElementById('m_ollama_keepalive').value = ol.keep_alive || '10m';
+  document.getElementById('m_ollama_ctx').value = ol.num_ctx || 4096;
   document.getElementById('m_dify_url').value = m.dify.base_url;
   document.getElementById('m_dify_key').value = m.dify.api_key || '';
   document.getElementById('m_prompt').value = m.system_prompt || '';
@@ -1617,6 +1889,168 @@ async function loadConfig() {
   document.getElementById('l_plugin_dir').value = c.listener.readonly_plugin_dir;
   document.getElementById('s_verify').value = String(c.sender.strict_title_verify);
   document.getElementById('s_clip').value = String(c.sender.restore_clipboard);
+}
+
+function selectProvider(provider, triggerDetect = true) {
+  document.getElementById('m_provider').value = provider;
+  ['openai_compat', 'ollama_local', 'dify', 'mock_echo'].forEach(k => {
+    document.getElementById('pcard-' + k)?.classList.toggle('selected', k === provider);
+    document.getElementById('pane-' + k)?.classList.toggle('active', k === provider);
+  });
+  if (provider === 'ollama_local' && triggerDetect) {
+    refreshOllamaStatus(false).catch(() => {});
+  }
+}
+
+function fillCloudPreset(kind) {
+  const map = {
+    deepseek: { url: 'https://api.deepseek.com/v1', model: 'deepseek-chat', name: 'DeepSeek 官方' },
+    siliconflow: { url: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen3-8B', name: '硅基流动' },
+    openai: { url: 'https://api.openai.com/v1', model: 'gpt-4.1-mini', name: 'OpenAI 官方' },
+  };
+  const p = map[kind];
+  if (!p) return;
+  document.getElementById('m_oai_url').value = p.url;
+  document.getElementById('m_oai_model').value = p.model;
+  showToast('已填入 ' + p.name + ' 地址与默认模型，粘贴密钥后点击保存即可');
+}
+
+function chooseOllamaModel(name) {
+  document.getElementById('m_ollama_model').value = name;
+  if (lastOllamaStatus) renderOllamaStatus(lastOllamaStatus);
+  showToast('已选用本地模型：' + name + '（记得点击下方“保存全部连接设置”）');
+}
+
+function renderOllamaStatus(st) {
+  lastOllamaStatus = st;
+  const banner = document.getElementById('ollamaStatusBanner');
+  if (st.running) {
+    banner.innerHTML = `
+      <div style="font-size:12.5px">
+        <span class="pill ok">🟢 Ollama 运行中${st.version ? ' · v' + esc(st.version) : ''}</span>
+        <span style="color:var(--muted);margin-left:6px">已装 ${st.installed_models.length} 个本地模型 · 零费用且数据不出电脑</span>
+      </div>`;
+  } else if (st.installed) {
+    banner.innerHTML = `
+      <div style="font-size:12.5px">
+        <span class="pill warn">🟡 已安装 Ollama，但服务未启动</span>
+        <span style="color:var(--muted);margin-left:6px">点右侧按钮可直接拉起后台服务</span>
+      </div>
+      <button type="button" class="btn btn-sm btn-green" onclick="startLocalOllama()">⚡ 一键启动本地 Ollama</button>`;
+  } else {
+    banner.innerHTML = `
+      <div style="font-size:12.5px;line-height:1.5">
+        <span class="pill err">🔴 尚未安装 Ollama</span>
+        <span style="color:var(--ink-secondary);margin-left:6px">免费安装只需 1 分钟，装完回来点“刷新检测”即可自动识别。</span>
+      </div>
+      <a class="btn btn-sm btn-primary" href="${esc(st.download_url || 'https://ollama.com/download')}" target="_blank" rel="noopener noreferrer">⬇️ 前往官网下载 Ollama</a>`;
+  }
+
+  const instWrap = document.getElementById('ollamaInstalledWrap');
+  const instList = document.getElementById('ollamaInstalledList');
+  if (st.installed_models && st.installed_models.length) {
+    instWrap.style.display = 'block';
+    instList.innerHTML = st.installed_models.map(m =>
+      `<button type="button" class="style-pill" data-model="${esc(m.name)}" onclick="chooseOllamaModel(this.dataset.model)">✅ ${esc(m.name)} (${m.size_gb} GB)</button>`
+    ).join('');
+  } else {
+    instWrap.style.display = 'none';
+  }
+
+  const curModel = (document.getElementById('m_ollama_model').value || '').trim().toLowerCase();
+  const recGrid = document.getElementById('ollamaRecGrid');
+  recGrid.innerHTML = (st.recommended_models || []).map(rec => {
+    const isSel = curModel === rec.name.toLowerCase();
+    return `<div class="rec-model-card ${isSel ? 'active-model' : ''}">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px">
+        <strong style="font-size:13px">${esc(rec.title)}</strong>
+        <span class="pill ${rec.installed ? 'ok' : 'info'}">${rec.installed ? '已下载' : esc(rec.badge)}</span>
+      </div>
+      <div style="font-size:11.5px;color:var(--muted);margin-bottom:6px">${esc(rec.size_label)} · ${esc(rec.ram_req)}</div>
+      <div style="font-size:11.5px;color:var(--ink-secondary);line-height:1.45;margin-bottom:8px">${esc(rec.desc)}</div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button type="button" class="btn btn-sm ${isSel ? 'btn-primary' : ''}" data-model="${esc(rec.name)}" onclick="chooseOllamaModel(this.dataset.model)">${isSel ? '当前已选' : '选用此模型'}</button>
+        ${rec.installed ? '' : `<button type="button" class="btn btn-sm btn-green" data-model="${esc(rec.name)}" onclick="pullLocalModel(this.dataset.model)">一键下载</button>`}
+      </div>
+    </div>`;
+  }).join('');
+
+  const ps = st.pull_state || {};
+  const pullBox = document.getElementById('ollamaPullBox');
+  if (ps.active || (ps.error && ps.model) || (ps.percent === 100 && ps.finished_at && (Date.now()/1000 - ps.finished_at < 20))) {
+    pullBox.style.display = 'flex';
+    document.getElementById('ollamaPullTitle').textContent = ps.active ? `正在后台下载：${ps.model}` : `模型任务：${ps.model}`;
+    const pctEl = document.getElementById('ollamaPullPct');
+    pctEl.textContent = ps.error ? '下载中断' : (ps.percent + '%');
+    pctEl.className = 'pill ' + (ps.error ? 'err' : (ps.percent >= 100 ? 'ok' : 'info'));
+    document.getElementById('ollamaPullBar').style.width = (ps.percent || 0) + '%';
+    const sizeTip = ps.total_mb > 0 ? `（${ps.completed_mb} MB / ${ps.total_mb} MB）` : '';
+    document.getElementById('ollamaPullDesc').textContent = ps.error ? `${ps.status}：${ps.error}` : `${ps.status}${sizeTip}`;
+  } else {
+    pullBox.style.display = 'none';
+  }
+
+  if (ps.active && !ollamaPullTimer) {
+    ollamaPullTimer = setInterval(() => refreshOllamaStatus(false).catch(() => {}), 1500);
+  } else if (!ps.active && ollamaPullTimer) {
+    clearInterval(ollamaPullTimer);
+    ollamaPullTimer = null;
+  }
+}
+
+async function refreshOllamaStatus(toast = false) {
+  const url = (document.getElementById('m_ollama_url')?.value || '').trim();
+  const st = await api('/api/ollama/status?base_url=' + encodeURIComponent(url));
+  renderOllamaStatus(st);
+  if (toast) showToast(st.running ? `检测到本地 Ollama v${st.version}，已装 ${st.installed_models.length} 个模型` : '检测完成：本地 Ollama 尚未运行');
+}
+
+async function startLocalOllama() {
+  showToast('正在拉起本机 Ollama 服务，请稍候...');
+  try {
+    const url = (document.getElementById('m_ollama_url')?.value || '').trim();
+    const r = await api('/api/ollama/start', { method: 'POST', body: JSON.stringify({ base_url: url }) });
+    if (r.status) renderOllamaStatus(r.status);
+    showToast(r.detail);
+  } catch (e) { showToast('启动失败：' + e.message); }
+}
+
+async function pullLocalModel(modelName) {
+  const target = (modelName || document.getElementById('m_ollama_model').value || '').trim();
+  if (!target) { showToast('请先输入或选择一个模型名称'); return; }
+  document.getElementById('m_ollama_model').value = target;
+  try {
+    const url = (document.getElementById('m_ollama_url')?.value || '').trim();
+    const r = await api('/api/ollama/pull', { method: 'POST', body: JSON.stringify({ model: target, base_url: url }) });
+    showToast(r.detail);
+    await refreshOllamaStatus(false);
+  } catch (e) { showToast('下载启动失败：' + e.message); }
+}
+
+async function runPreviewReply() {
+  const txt = (document.getElementById('previewInput').value || '').trim();
+  if (!txt) { showToast('请输入一句测试消息'); return; }
+  const btn = document.getElementById('previewBtn');
+  const box = document.getElementById('previewResult');
+  btn.disabled = true;
+  btn.textContent = 'AI 思考中...';
+  box.style.display = 'block';
+  box.style.background = '';
+  box.style.borderColor = '';
+  box.className = 'preview-reply-box';
+  box.textContent = '正在用当前选中的 AI 生成试聊回复（本地模型首次加载约需 5–15 秒，请稍候）...';
+  try {
+    await saveModelAndListener(true);
+    const r = await api('/api/llm/preview-reply', { method: 'POST', body: JSON.stringify({ text: txt }) });
+    box.innerHTML = `<div style="font-size:11.5px;color:var(--green);font-weight:700;margin-bottom:4px">✅ AI 试聊回复 · 模型 ${esc(r.model)} · 耗时 ${r.elapsed_sec} 秒</div>${esc(r.reply)}`;
+  } catch (e) {
+    box.style.background = 'rgba(255,59,48,0.08)';
+    box.style.borderColor = 'rgba(255,59,48,0.28)';
+    box.innerHTML = `<div style="font-size:12px;color:var(--red);font-weight:700">⚠️ 试聊失败</div><div style="font-size:12.5px;color:var(--ink-secondary);margin-top:4px">${esc(e.message)}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '发一句试试';
+  }
 }
 
 function highlightPreset(dailyMax) {
@@ -1768,7 +2202,7 @@ async function saveTuningConfig() {
   await refreshStatus();
 }
 
-async function saveModelAndListener() {
+async function saveModelAndListener(silent = false) {
   await api('/api/config', {
     method: 'PUT',
     body: JSON.stringify({
@@ -1781,6 +2215,13 @@ async function saveModelAndListener() {
           base_url: document.getElementById('m_oai_url').value.trim(),
           model: document.getElementById('m_oai_model').value.trim(),
           api_key: document.getElementById('m_oai_key').value.trim(),
+        },
+        ollama_local: {
+          base_url: document.getElementById('m_ollama_url').value.trim() || 'http://127.0.0.1:11434',
+          model: document.getElementById('m_ollama_model').value.trim() || 'qwen3.5:4b',
+          disable_thinking: document.getElementById('m_ollama_nothink').value === 'true',
+          keep_alive: document.getElementById('m_ollama_keepalive').value.trim() || '10m',
+          num_ctx: +document.getElementById('m_ollama_ctx').value || 4096,
         },
         dify: {
           base_url: document.getElementById('m_dify_url').value.trim(),
@@ -1798,17 +2239,23 @@ async function saveModelAndListener() {
       }
     })
   });
-  showToast('AI 性格与连接设置已保存并生效');
+  if (!silent) showToast('AI 性格与连接设置已保存并生效');
   await loadConfig();
   await refreshStatus();
 }
 
 async function testLLM() {
   const el = document.getElementById('llmHealthBadge');
-  el.textContent = '正在测试连接...';
-  const r = await api('/api/health/llm', { method: 'POST' });
-  el.textContent = (r.ok ? '✅ ' : '⚠️ ') + r.detail;
-  showToast(r.detail);
+  el.textContent = '正在保存并测试连接...';
+  try {
+    await saveModelAndListener(true);
+    const r = await api('/api/health/llm', { method: 'POST' });
+    el.textContent = (r.ok ? '✅ ' : '⚠️ ') + r.detail;
+    showToast(r.detail);
+  } catch (e) {
+    el.textContent = '⚠️ ' + e.message;
+    showToast(e.message);
+  }
 }
 
 async function switchMode(mode) {

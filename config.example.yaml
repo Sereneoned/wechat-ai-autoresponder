@@ -99,7 +99,7 @@ rate_limit:
     - "密码"
     - "验证码"
 
-# AI 回复大脑配置（支持 openai_compat / dify / mock_echo）
+# AI 回复大脑配置（支持 openai_compat 云端API / ollama_local 本地免费小模型 / dify 知识库 / mock_echo 沙盒）
 llm:
   provider: "openai_compat"
   timeout_sec: 45
@@ -114,6 +114,16 @@ llm:
     model: "deepseek-chat"
     temperature: 0.7
     max_tokens: 512
+  # 本地免费小模型（Ollama，官方下载：https://ollama.com/download）
+  # 零 API 费用、数据不出本机；内置自动绕过本地代理与关闭慢思考防泄露内心戏
+  ollama_local:
+    base_url: "http://127.0.0.1:11434"
+    model: "qwen3.5:4b"
+    disable_thinking: true
+    keep_alive: "10m"
+    num_ctx: 4096
+    temperature: 0.7
+    max_tokens: 256
   dify:
     base_url: "https://api.dify.ai/v1"
     api_key: ""

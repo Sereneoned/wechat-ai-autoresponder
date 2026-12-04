@@ -1,10 +1,26 @@
-"""Base interface for LLM reply providers."""
+"""Base interface for LLM reply providers and universal safety/cleaning helpers."""
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any
+
+# Strip internal reasoning blocks emitted by thinking-capable models
+# (Qwen3 / Qwen3.5 / Gemma4 / DeepSeek-R1 / etc.) so inner monologue never leaks into WeChat.
+_CLOSED_THINK_RE = re.compile(
+    r"(?:<think>.*?</think>|<\|think\|>.*?<\|/think\|>|<thought>.*?</thought>|<reasoning>.*?</reasoning>)",
+    flags=re.IGNORECASE | re.DOTALL,
+)
+_UNCLOSED_THINK_RE = re.compile(
+    r"(?:<think>|<\|think\|>|<thought>|<reasoning>).*$",
+    flags=re.IGNORECASE | re.DOTALL,
+)
+_STRAY_THINK_TAG_RE = re.compile(
+    r"</?(?:think|\|think\||thought|reasoning)>",
+    flags=re.IGNORECASE,
+)
 
 
 @dataclass(slots=True)
@@ -37,8 +53,19 @@ class LLMProvider(ABC):
         """Verify provider configuration / connectivity."""
 
 
+def strip_thinking_tags(text: str) -> str:
+    """Remove model chain-of-thought tags (both closed and truncated unclosed blocks)."""
+    cleaned = text or ""
+    cleaned = _CLOSED_THINK_RE.sub("", cleaned)
+    cleaned = _UNCLOSED_THINK_RE.sub("", cleaned)
+    cleaned = _STRAY_THINK_TAG_RE.sub("", cleaned)
+    # Collapse excessive leading/blank lines left behind after stripping think blocks
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
+
+
 def trim_reply(text: str, max_chars: int) -> str:
-    cleaned = (text or "").strip()
+    cleaned = strip_thinking_tags(text)
     if max_chars > 0 and len(cleaned) > max_chars:
         # Try to cut cleanly at sentence punctuation
         cut = cleaned[:max_chars]
