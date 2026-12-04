@@ -112,4 +112,12 @@ def test_secret_masking_preserved_on_config_merge():
     assert merged.llm.openai_compat.api_key == "sk-live-1234567890abcdef"
     assert merged.llm.openai_compat.model == "gpt-4o-mini"
 
+    # Short keys (<=8 chars) masked as "***" must also be preserved
+    cfg_short = AppConfig()
+    cfg_short.llm.dify.api_key = "abc"
+    masked_short = cfg_short.masked_dict()
+    assert masked_short["llm"]["dify"]["api_key"] == "***"
+    merged_short = deep_merge_config(cfg_short, {"llm": {"dify": {"api_key": "***"}}})
+    assert merged_short.llm.dify.api_key == "abc"
+
     assert trim_reply("第一句结束。第二句也很长很长很长很长", 10) == "第一句结束。"

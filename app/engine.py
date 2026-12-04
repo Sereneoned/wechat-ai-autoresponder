@@ -418,13 +418,25 @@ class AutoResponderEngine:
             merged_text, llm_res.text, llm_res.elapsed_sec
         )
 
-        # Post-LLM sensitive keyword check (checks both incoming & generated reply)
+        # Post-LLM check (guards against human takeover or rate-limit hit during LLM inference + checks sensitive keywords)
         post_decision = self.rate_limiter.check_allowed(
             chat_id,
             chat_title,
             incoming_text=merged_text,
             reply_text=llm_res.text,
         )
+        if not post_decision.allowed:
+            if post_decision.triggered_pause:
+                self.set_paused(True, reason=post_decision.reason)
+            self.store.log(
+                "warning",
+                "rate_limit",
+                f"LLM 生成后复检拦截：{post_decision.reason}",
+                chat_id=chat_id,
+                chat_title=chat_title,
+                meta={"rule": post_decision.rule},
+            )
+            return {"status": "rate_limited", "rule": post_decision.rule, "reason": post_decision.reason}
 
         # Decide Draft Approval vs Auto-Queue vs Dry-Run
         must_draft = False
@@ -534,17 +546,19 @@ class AutoResponderEngine:
         send_immediately: bool = False,
         dry_run_override: bool | None = None,
     ) -> dict[str, Any]:
-        draft = self.store.get_draft(draft_id)
-        if not draft:
-            raise KeyError(f"草稿 #{draft_id} 不存在")
-        if draft["status"] not in ("pending", "approved"):
-            raise ValueError(f"草稿 #{draft_id} 当前状态为 {draft['status']}，不可重复批准")
+        with self._lock:
+            draft = self.store.get_draft(draft_id)
+            if not draft:
+                raise KeyError(f"草稿 #{draft_id} 不存在")
+            if draft["status"] != "pending":
+                raise ValueError(f"草稿 #{draft_id} 当前状态为 {draft['status']}，不可重复批准")
 
-        final_reply = (edited_reply if edited_reply is not None else draft["reply_text"]).strip()
-        if not final_reply:
-            raise ValueError("回复内容不能为空")
+            final_reply = (edited_reply if edited_reply is not None else draft["reply_text"]).strip()
+            if not final_reply:
+                raise ValueError("回复内容不能为空")
 
-        updated = self.store.update_draft(draft_id, status="approved", reply_text=final_reply)
+            updated = self.store.update_draft(draft_id, status="approved", reply_text=final_reply)
+
         segments, seg_gaps = self.delay_engine.split_reply(final_reply)
         wait_sec = 0.5 if send_immediately else float(draft["delay_plan"].get("effective_wait_sec", 2.0))
         use_dry = (
@@ -690,6 +704,12 @@ class AutoResponderEngine:
                 meta={"verified_title": res.verified_title, "dry_run": res.dry_run},
             )
         else:
+            if job.draft_id is not None:
+                self.store.update_draft(
+                    job.draft_id,
+                    status="pending",
+                    reason=f"上次发送失败（{res.detail[:60]}），已退回待审可重试",
+                )
             self.store.log(
                 "error",
                 "sender",

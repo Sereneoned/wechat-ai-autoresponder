@@ -247,6 +247,10 @@ class WeChatUIASender(MessageSender):
                 # Mandatory header verification before pasting/sending to prevent cross-chat misdelivery!
                 verified_ok, observed_title = self._verify_active_chat_title(win, chat_title)
                 if self.cfg.strict_title_verify and not verified_ok:
+                    try:
+                        win.SendKeys("{Esc}")
+                    except Exception:
+                        pass
                     return SendResult(
                         ok=False,
                         detail=(
@@ -258,6 +262,10 @@ class WeChatUIASender(MessageSender):
                     )
 
                 if not self._focus_input_box(win):
+                    try:
+                        win.SendKeys("{Esc}")
+                    except Exception:
+                        pass
                     return SendResult(
                         ok=False,
                         detail=f"已核对会话标题「{observed_title or chat_title}」，但未定位到微信消息输入框，为防误按键已中止发送",

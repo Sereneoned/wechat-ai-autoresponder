@@ -169,6 +169,10 @@ class StateStore:
                     "INSERT INTO bot_echo_hashes (chat_id, text_hash, sent_at) VALUES (?, ?, ?)",
                     [(chat_id, eh, ts) for eh in echo_hashes],
                 )
+                self._conn.execute(
+                    "DELETE FROM bot_echo_hashes WHERE sent_at < ?",
+                    (ts - 86400.0,),
+                )
             self._conn.commit()
 
     def is_recent_bot_message(
@@ -358,7 +362,12 @@ class StateStore:
             return [self._row_to_draft(r) for r in rows]
 
     def update_draft(
-        self, draft_id: int, *, status: str | None = None, reply_text: str | None = None
+        self,
+        draft_id: int,
+        *,
+        status: str | None = None,
+        reply_text: str | None = None,
+        reason: str | None = None,
     ) -> dict[str, Any] | None:
         sets: list[str] = ["updated_at = ?"]
         params: list[Any] = [time.time()]
@@ -368,6 +377,9 @@ class StateStore:
         if reply_text is not None:
             sets.append("reply_text = ?")
             params.append(reply_text)
+        if reason is not None:
+            sets.append("reason = ?")
+            params.append(reason)
         params.append(draft_id)
         with self._lock:
             self._conn.execute(f"UPDATE drafts SET {', '.join(sets)} WHERE id=?", params)
@@ -439,6 +451,12 @@ class StateStore:
             )
             self._conn.commit()
             lid = int(cur.lastrowid)
+            if lid % 200 == 0:
+                self._conn.execute(
+                    "DELETE FROM audit_logs WHERE id <= ?",
+                    (max(0, lid - 5000),),
+                )
+                self._conn.commit()
         return {
             "id": lid,
             "level": level,

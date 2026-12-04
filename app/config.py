@@ -196,7 +196,7 @@ def _mask_secret(secret: str) -> str:
 
 
 def _is_masked(val: str) -> bool:
-    return bool(val) and "****" in val
+    return bool(val) and ("****" in val or set(val) == {"*"})
 
 
 def deep_merge_config(current: AppConfig, patch: dict[str, Any]) -> AppConfig:

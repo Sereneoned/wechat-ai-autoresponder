@@ -1,54 +1,176 @@
-# WeChat 4.x AI Auto-Responder（非侵入式本地读取 + 拟人延迟 + 4 级频控 + UIA 安全发送）
+<div align="center">
 
-面向 Windows 微信 4.x（`Weixin.exe`）与旧版微信（`WeChat.exe`）的**零 Hook、零协议破解**个人号 AI 辅助回复系统。  
-采用“**本地监听 → 准入过滤 → 会话防抖聚合 → 4 级频控与熔断 → AI 生成 → 单线程串行发送队列 + UIA 窗口标题强校验**”架构，并提供本地 Web 可视化控制台。
+<img src="docs/images/hero-cover.jpg" alt="WeChat 4.x AI Auto-Responder Hero Cover" width="100%" />
 
-## 核心特性
+# WeChat 4.x AI Auto-Responder
 
-1. **三态安全运行模式（默认最稳妥起步）**
-   - `draft_approval`（默认）：AI 生成草稿进入控制台，由人工编辑/批准后再发送，零误发风险。
-   - `whitelist_auto`：仅放行白名单好友及命中触发词（如 `@我`）的白名单群聊，其余静默。
-   - `dry_run`：全链路演练（含延迟、频控、分段、日志），不操作真实桌面窗口。
+**面向 Windows 微信 4.x（`Weixin.exe`）与旧版（`WeChat.exe`）的零 Hook、零协议破解 AI 智能辅助回复与草稿审批系统**
 
-2. **双消息监听适配器（配置一键切换）**
-   - `local_db`：无缝复用本机微信 4.x 本地只读读取模块（零修改原只读插件，不触碰/不打印密钥），实时增量读取并**精准识别主人自己手动发的消息**，立即触发“人工接管静音”。
-   - `uia`：纯 Windows UI Automation 会话列表扫描，**零数据库依赖**，适合独立打包给其他 Windows 机器部署。
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-Web%20Console-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![Zero-Hook](https://img.shields.io/badge/WeChat%204.x-Zero--Hook%20%2F%20No%20Protocol%20Crack-16A34A)](#一为什么做这个项目)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-3. **4 阶段拟人化随机延迟引擎**
-   - **会话防抖聚合（Debounce）**：将对方连续发来的多条短句合并成一次请求（随机 4–9s，封顶 18s）。
-   - **阅读 + 对数正态思考 + 动态打字**：右偏分布思考时间，根据回复字数估算打字耗时，并**扣除 LLM 实际推理耗时**。
-   - **长回复自然拆段**：超过阈值按段落或标点拆成最多 2 段，段间加随机停顿。
-   - **作息时段与 UI 微抖动**：非活跃时段自动降级为人工草稿；桌面聚焦/搜索/粘贴/回车间加入随机微抖动。
+[GitHub 仓库](https://github.com/Sereneoned/wechat-ai-autoresponder) · [Gitee 镜像](https://gitee.com/Sereneoned/wechat-ai-autoresponder) · [配套只读插件 wechat-readonly](https://github.com/Sereneoned/wechat-readonly-mcp) · [作者主页](https://sereneoned.github.io/Serene/)
 
-4. **4 级滑动窗口频控 + 4 大保命熔断器（SQLite 持久化）**
-   - **L1**：单会话最小冷却间隔（默认 20s）。
-   - **L2**：单会话 10 分钟 / 单日上限（超限自动静音转人工）。
-   - **L3**：全局 1 分钟 / 1 小时上限 + 连续活跃 N 条后强制插入全局休息区间。
-   - **L4**：全账号每日硬封顶（触顶自动触发全局暂停并告警）。
-   - **熔断器**：人工接管自动静音、Ping-Pong 机器人互轰检测、桌面发送连败防串台熔断、敏感业务词（转账/报价/合同等）强制转草稿。
+</div>
 
-5. **双 AI 引擎支持**
-   - **OpenAI 兼容 API**：DeepSeek / OpenAI / 硅基流动 / 本地 Ollama 等。
-   - **Dify Chat-Messages API**：按会话持久化 `conversation_id`，适合直接挂载知识库与工作流。
-   - **本地沙盒 Mock 模型 (`mock_echo`)**：零成本演练全套防抖、延迟与频控流程。
+---
 
-## 快速启动
+## 一、为什么做这个项目？
+
+很多人在做“**微信接入 AI 自动回复 / 智能客服**”时，通常会撞上三堵墙：
+
+1. **云端 iPad 协议 / 逆向协议方案封号风险极高**：通过模拟 iPad 协议扫码挂在云端容器里虽然方便，但属于非官方客户端接入，极易因为异常设备指纹、异地 IP 或固定心跳节奏触发微信风控甚至封号；一旦微信升级协议，整个服务还可能瞬间不可用。
+2. **DLL 注入 / 内存 Hook 方案在微信 4.x（`Weixin.exe`）时代全面失效**：微信 4.x 全面重构了架构，传统内存 Hook 不仅一升级就崩，还存在极高的账号安全与合规风险。
+3. **简单的“收到就秒回”脚本极易翻车**：对方连发三句短消息被拆成三条傻回、跟对方机器人陷入死循环互轰、AI 乱承诺报价或转账信息、主人已经亲自介入聊天 AI 还在旁边疯狂插嘴、甚至窗口切错导致把消息串台发给老板……
+
+**这个项目的核心意义**，就是提供一条**“零内存注入、零协议破解、默认人在回路（Human-in-the-Loop）、把防误发与防风控做成一等公民”**的工程化落地路径：
+
+| 对比维度 | 云端 iPad 协议方案 | 传统内存 Hook / DLL 注入 | **本项目（零 Hook 桌面闭环）** |
+| :--- | :--- | :--- | :--- |
+| **微信 4.x（`Weixin.exe`）支持** | 依赖第三方逆向维护，易失效 | 极易随小版本升级崩溃 | **原生适配 `Weixin.exe` 与 `WeChat.exe`** |
+| **侵入性与风控特征** | 非官方协议接入，封号风险高 | 注入进程内存，风控极高 | **零 Hook、零协议破解**，完全模拟正常桌面操作 |
+| **防串台 / 防误发能力** | 依赖代码自行处理 | 容易并发抢焦点 | **PID 锁定 + UIA 标题强校验 + 输入框强定位**，校验失败立即中止 |
+| **防机器人互轰与人工接管** | 多数无内置保护 | 需自行二次开发 | **内置人工接管自动静音 + Ping-Pong 互轰熔断 + 敏感词强制转草稿** |
+| **适用运行环境** | Linux 云服务器 | Windows 桌面 | **专用常驻 Windows 电脑 / Windows 云桌面（需保持图形会话展开）** |
+| **最佳实践定位** | 仅建议测试小号折腾 | 不建议主力号使用 | **草稿审批提效（默认）+ 白名单精准辅助** |
+
+---
+
+## 二、能实现什么功能？
+
+### 1. 三态安全运行模式（控制台一键热切换）
+- **`draft_approval`（半自动草稿审批 · 默认推荐）**：收到来信后，AI 自动结合上下文生成回复草稿并规划好拟人延迟，推送到 Web 控制台待审箱；你可以在网页里**直接修改文案**，点击“按拟人延迟发送”或“立即发送”，实现 **100% 零误发**。
+- **`whitelist_auto`（白名单全自动）**：仅对明确加入白名单的好友、以及白名单群聊中命中触发词（如 `@我`、`AI助手`）的消息执行全自动回复；其余所有联系人一律静默忽略。
+- **`dry_run`（全链路安全演练）**：完整走完监听、防抖、频控、AI 推理、延迟与分段逻辑并写入审计日志，但**最后一步绝不触碰真实微信窗口和剪贴板**。
+
+### 2. 双消息监听适配器（配置一键切换）
+- **`local_db`（本机推荐）**：无缝复用本地微信 4.x 只读插件 [wechat-readonly-mcp](https://github.com/Sereneoned/wechat-readonly-mcp)（零修改原插件、绝不打印或暴露数据库密钥），增量轮询最新消息，并能**精准识别“主人自己手动发出的消息”**，瞬间触发该会话自动静音。
+- **`uia`（零数据库依赖 · 适合独立交付）**：纯 Windows UI Automation 扫描微信会话列表未读红点与 `[有人@我]` 标记，**无需任何本地数据库或密钥**，拷贝给其他 Windows 机器即可开箱运行。
+
+### 3. 四阶段拟人化随机延迟引擎（拒绝机械“秒回”）
+- **会话防抖聚合（Debounce）**：对方一口气连发“在吗 / 想问个事 / 怎么部署”时，系统动态等待 `4–9s`（总等待封顶 `18s`），合并成一条完整语境再请求 AI。
+- **阅读 + 对数正态思考 + 动态打字**：按对方来信长度估算阅读耗时，叠加右偏对数正态分布的思考时间与随机打字速率（`4.5–8.5 字/秒`），并**自动扣除 LLM 接口实际推理耗时**。
+- **长文自然拆段**：超过阈值（默认 `140` 字）时按自然段或句末标点拆成最多 2 条微信气泡发送，段间自动插入 `1.8–4.2s` 随机停顿；且自动登记**逐段回显指纹**，绝不会误把自己的第 1 段气泡当成人工插话。
+- **作息时段与 UI 微抖动**：非活跃时段（如 `23:00–08:00`）自动降级为人工草稿；桌面聚焦、搜索、粘贴与回车动作之间自动加入随机微抖动。
+
+### 4. 四级滑动窗口频控 + 四大保命熔断器（SQLite 持久化，重启不丢）
+- **L1 单聊冷却**：同一会话两次自动回复间隔不低于 `20s`。
+- **L2 单聊 10 分钟 / 单日上限**：默认 `4 条 / 10 分钟`、`20 条 / 天`，超限自动静音该会话并转人工。
+- **L3 全局 1 分钟 / 1 小时上限 + 活跃强休**：默认 `2 条 / 分钟`、`25 条 / 小时`；每连续发出 `8` 条消息强制全局休息 `120–240s`。
+- **L4 全账号每日硬封顶**：默认 `80 条 / 天`，触顶自动触发全局急停并告警。
+- **四大保命熔断器**：
+  1. **人工接管静音**：一旦监测到主人在该会话手动发消息（包含 LLM 推理过程中插话），立即取消缓冲与待发任务并静音该会话 `30 分钟`。
+  2. **Ping-Pong 机器人互轰熔断**：`180s` 内高频互回达到 `4` 轮自动锁定静音 `1 小时`，杜绝双 AI 互刷。
+  3. **桌面发送连败防串台熔断**：发送校验连续失败 `2` 次立刻全局急停；同时发送失败的草稿会自动退回“待审”状态并附带失败原因，绝不丢失。
+  4. **敏感业务词降级保护**：无论是对方来信还是 AI 生成的回复，只要命中 `转账 / 收款 / 打款 / 银行卡 / 合同 / 报价 / 退款 / 投诉 / 密码 / 验证码` 等关键词，**即使在全自动模式下也会强制降级为人工草稿审批**。
+
+### 5. 多引擎 AI 大脑 + Apple 液态玻璃风格“零黑话”中文控制台
+- 原生支持 **OpenAI 兼容接口**（DeepSeek / OpenAI / 硅基流动 / 本地 Ollama）、**Dify Chat-Messages 工作流**（按会话持久化 `conversation_id`，无缝挂载企业/个人知识库）与 **零费用本地模拟体验（`mock_echo`）**。
+- 专为**非技术普通用户**打造的 Apple Liquid Glass 亮色毛玻璃大圆角控制台（`http://127.0.0.1:8765`），彻底去掉晦涩英文参数，划分为 5 个直白清晰的面板：**「消息审核」**（直接改字再发）、**「允许回复谁」**（白名单与“你一说话 AI 就自动闭嘴”避让状态）、**「AI 性格与连接」**（内置 3 套语气模板一键套用、API 密钥自动脱敏）、**「回复节奏与安全」**（提供**超稳保守 / 日常均衡 / 高效辅助**三档一键省心预设，进阶参数默认折叠）、**「放心试玩与记录」**（零风险沙盒演练与全中文运行日志）。
+
+---
+
+## 三、系统架构与控制台实拍
+
+### 端到端安全流水线架构
+
+<img src="docs/images/architecture.jpg" alt="WeChat 4.x AI Auto-Responder Architecture" width="100%" />
+
+### 本地 Web 控制台实拍（Apple 液态玻璃风格 · 沙盒演练态）
+
+<img src="docs/images/console-preview.png" alt="Web Console Preview" width="100%" />
+
+---
+
+## 四、5 分钟快速上手
+
+### 环境要求
+- Windows 10 / 11（需运行微信桌面端 `Weixin.exe` 4.x 或 `WeChat.exe` 3.9）
+- Python `3.11+`
+
+### 方式 1：一键启动脚本（推荐）
 
 ```powershell
-# 方式 1：一键启动脚本（自动打开 http://127.0.0.1:8765）
-.\start.ps1
+git clone https://github.com/Sereneoned/wechat-ai-autoresponder.git
+# 国内用户可用 Gitee 镜像：
+# git clone https://gitee.com/Sereneoned/wechat-ai-autoresponder.git
 
-# 方式 2：手动运行
+cd wechat-ai-autoresponder
+.\start.ps1
+```
+
+脚本会自动创建虚拟环境 `.venv`、安装 `requirements.txt`、从 `config.example.yaml` 生成本地 `config.yaml`，并在服务端口就绪后自动打开 `http://127.0.0.1:8765`。
+
+### 方式 2：手动安装与启动
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+Copy-Item config.example.yaml config.yaml
 .\.venv\Scripts\python.exe -m app.main
 ```
 
-## 运行单元测试
+### 零风险体验三步走（推荐先演练再接真人）
+1. 打开控制台后，直接切到 **「放心试玩与记录」**，依次点击“① 模拟好友连发 3 句话”、“② 模拟对方问「报价 + 转账」”、“③ 模拟你自己插话接管”，体验防抖合并、敏感词自动降级审批与人工接管避让（**全程不碰真实微信**）。
+2. 在 **「AI 性格与连接」** 中填入你的 DeepSeek / OpenAI / Dify 密钥（支持通过环境变量 `WX_OPENAI_API_KEY` / `WX_DIFY_API_KEY` 注入，不落盘），点一下“测一下能不能连上”；还可以在 **「回复节奏与安全」** 里直接一键选好“超稳保守 / 日常均衡 / 高效辅助”预设。
+3. 展开微信主窗口（不要缩进系统托盘），先用默认的 **人工先看再发** 模式仅把自己的小号或测试群加入白名单试跑两天，确认顺手后再决定是否切换到 **白名单自动回**。
+
+---
+
+## 五、独立部署给他人使用（纯 UIA 零数据库模式）
+
+如果你要把这套系统交付给其他 Windows 机器（对方未安装 `wechat-readonly` 插件）：
+1. 在目标机拉取仓库后，将 `config.example.yaml` 复制为 `config.yaml`。
+2. 把 `listener.mode` 修改为 `"uia"`（纯桌面 UIA 监听，零数据库与密钥依赖），填入对方自己的 LLM API Key 与白名单即可。
+3. **部署建议**：强烈建议运行在**专用闲置 Windows 主机或保持图形会话激活的 Windows 云桌面**上，避免与日常办公共用鼠标焦点和剪贴板；同时建议在微信设置中关闭自动更新。
+
+---
+
+## 六、项目结构与核心 API
+
+```text
+wechat-ai-autoresponder/
+├── app/
+│   ├── main.py                    # FastAPI 入口与生命周期管理
+│   ├── api.py                     # 控制台 REST API（状态/草稿/白名单/熔断/演练/日志）
+│   ├── config.py                  # Pydantic 强校验配置、YAML 原子保存与密钥脱敏
+│   ├── engine.py                  # 核心编排引擎（防抖 -> 频控 -> LLM -> 串行发送队列）
+│   ├── delay_engine.py            # 4 阶段拟人化延迟、拆段与作息窗口
+│   ├── rate_limiter.py            # L1-L4 滑动窗口频控与 4 大安全熔断器
+│   ├── storage.py                 # 线程安全 SQLite 持久化（WAL 模式 + 自动修剪）
+│   ├── listeners/
+│   │   ├── local_db_listener.py   # 适配器 A：复用本机 wechat-readonly 只读库
+│   │   └── uia_listener.py        # 适配器 B：纯 Windows UIA 红点与 @我 监听
+│   ├── llm/
+│   │   ├── openai_compat.py       # OpenAI / DeepSeek / 硅基流动 / Ollama 适配
+│   │   ├── dify.py                # Dify Chat-Messages API（持久化 conversation_id）
+│   │   └── factory.py             # 提供商工厂 + 零费用本地 MockEchoProvider
+│   ├── sender/
+│   │   ├── wechat_uia_sender.py   # PID 绑定 + 标题强校验 + 输入框定位 + 剪贴板还原发送器
+│   │   └── dry_run.py             # Dry-Run 无侵入演练发送器
+│   └── web/
+│       └── index.html             # 单文件零前端构建依赖的 Web 可视化控制台
+├── docs/images/                   # 封面图、架构图与控制台实拍
+├── tests/                         # 17 项端到端与边界单元测试
+├── config.example.yaml            # 完整注释的配置模板（无个人敏感路径/密钥）
+├── requirements.txt
+└── start.ps1                      # Windows 一键启动脚本（端口就绪后再开浏览器）
+```
+
+### 运行测试
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 
-## 独立打包给他人部署（如给 Alex）
-1. 仅复制项目目录中的 `app/`、`config.example.yaml`、`requirements.txt`、`start.ps1`、`README.md`（**不要复制 `config.yaml` 与 `data/`**）。
-2. 将 `config.example.yaml` 复制为 `config.yaml`，把 `listener.mode` 设为 `"uia"`（无需任何本地数据库模块），填入自己的 DeepSeek / Dify API Key 与白名单即可运行。
-3. **强烈建议部署在专用闲置 Windows 主机或常驻图形会话云桌面上**，避免与日常办公共用鼠标焦点和剪贴板；并关闭微信自动更新。
+当前覆盖 17 项自动化测试，包含防抖合并、多段拆发回显防误静音、双次点击防重复发送、发送失败草稿自动回滚、LLM 推理期间人工接管拦截、4 级 SQLite 频控与 4 大熔断器、OpenAI/Dify 适配及 API 密钥脱敏保留。
+
+---
+
+## 七、安全与合规声明
+
+- 本项目仅面向**个人效率辅助、草稿起草与技术研究**，默认以 **半自动草稿审批（`draft_approval`）** 启动，白名单默认为空。
+- 项目采用零内存 Hook、零协议逆向的纯桌面交互与本地只读方式，但任何自动化脚本均可能受目标软件界面更新或平台使用规范限制；**严禁用于垃圾营销、批量群发骚扰或任何违反微信用户协议与法律法规的用途**。
+- 请务必妥善保管本地 `config.yaml` 与 `data/state.db`（已被 `.gitignore` 严格忽略），切勿将含真实 API Key 或聊天记录的文件提交至公开仓库。

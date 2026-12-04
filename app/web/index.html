@@ -3,226 +3,949 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0%25' stop-color='%2334c759'/><stop offset='100%25' stop-color='%23007aff'/></linearGradient></defs><rect width='32' height='32' rx='9' fill='url(%23g)'/><text x='16' y='22' font-size='16' font-weight='700' text-anchor='middle' fill='white' font-family='-apple-system,sans-serif'>W</text></svg>" />
   <title>WeChat 4.x AI 智能回复控制台</title>
   <style>
     :root {
-      --bg: #0b101b;
-      --bg-card: #121929;
-      --bg-soft: #1a2338;
-      --border: #24314d;
-      --text: #e6edf7;
-      --muted: #8ea0be;
-      --accent: #38bdf8;
-      --green: #22c55e;
-      --amber: #f59e0b;
-      --red: #ef4444;
-      --purple: #a78bfa;
-      --radius: 12px;
-      --shadow: 0 8px 28px rgba(0, 0, 0, 0.32);
+      --canvas: #f5f5f7;
+      --glass: rgba(255, 255, 255, 0.72);
+      --glass-strong: rgba(255, 255, 255, 0.88);
+      --glass-soft: rgba(255, 255, 255, 0.52);
+      --glass-border: rgba(255, 255, 255, 0.92);
+      --stroke: rgba(15, 23, 42, 0.08);
+      --stroke-strong: rgba(15, 23, 42, 0.13);
+      --ink: #1d1d1f;
+      --ink-secondary: #515154;
+      --muted: #86868b;
+      --blue: #0071e3;
+      --blue-hover: #0077ed;
+      --blue-soft: rgba(0, 113, 227, 0.10);
+      --green: #248a3d;
+      --green-bright: #34c759;
+      --green-soft: rgba(52, 199, 89, 0.13);
+      --amber: #b25000;
+      --amber-bright: #ff9f0a;
+      --amber-soft: rgba(255, 159, 10, 0.14);
+      --red: #d70015;
+      --red-bright: #ff3b30;
+      --red-soft: rgba(255, 59, 48, 0.12);
+      --purple-soft: rgba(175, 82, 222, 0.11);
+      --shadow-sm: 0 2px 10px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+      --shadow-md: 0 12px 34px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+      --shadow-lg: 0 20px 50px rgba(15, 23, 42, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+      --radius-xl: 26px;
+      --radius-lg: 20px;
+      --radius-md: 14px;
+      --radius-pill: 999px;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
     }
+
     * { box-sizing: border-box; }
+
     body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-      background: radial-gradient(circle at top right, #13203d 0%, var(--bg) 52%);
-      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      color: var(--ink);
+      background: var(--canvas);
       min-height: 100vh;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+      position: relative;
     }
-    .wrap { max-width: 1360px; margin: 0 auto; padding: 20px 22px 48px; }
-    header {
-      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-      gap: 14px; padding: 16px 20px; background: var(--bg-card);
-      border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow);
+
+    /* Soft Apple-like ambient light backdrop behind frosted glass */
+    .ambient-bg {
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      pointer-events: none;
+      background:
+        radial-gradient(640px circle at 10% 6%, rgba(52, 199, 89, 0.14), transparent 62%),
+        radial-gradient(720px circle at 88% 8%, rgba(0, 113, 227, 0.13), transparent 60%),
+        radial-gradient(600px circle at 52% 95%, rgba(175, 82, 222, 0.09), transparent 65%),
+        linear-gradient(180deg, #f8f9fc 0%, #f2f4f8 100%);
     }
-    .brand { display: flex; align-items: center; gap: 12px; }
-    .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--green); box-shadow: 0 0 12px var(--green); }
-    .dot.paused { background: var(--red); box-shadow: 0 0 12px var(--red); }
-    .brand h1 { margin: 0; font-size: 18px; letter-spacing: 0.3px; }
-    .brand p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
-    .top-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-    .mode-group {
-      display: inline-flex; background: var(--bg-soft); padding: 4px;
-      border-radius: 10px; border: 1px solid var(--border);
+
+    .wrap {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 24px 24px 64px;
     }
+
+    /* Floating Glass Header */
+    .topbar {
+      position: sticky;
+      top: 14px;
+      z-index: 40;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 14px 20px;
+      background: rgba(255, 255, 255, 0.74);
+      backdrop-filter: blur(28px) saturate(190%);
+      -webkit-backdrop-filter: blur(28px) saturate(190%);
+      border: 1px solid var(--glass-border);
+      box-shadow: var(--shadow-md);
+      border-radius: var(--radius-xl);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .app-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 14px;
+      background: linear-gradient(145deg, #34c759 0%, #10b981 48%, #0071e3 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      box-shadow: 0 8px 20px rgba(16, 185, 129, 0.28), inset 0 1px 1px rgba(255, 255, 255, 0.45);
+      flex-shrink: 0;
+    }
+
+    .brand-title-row {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      flex-wrap: wrap;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .brand p {
+      margin: 3px 0 0;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    .live-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 10px;
+      border-radius: var(--radius-pill);
+      font-size: 11.5px;
+      font-weight: 600;
+      background: var(--green-soft);
+      color: var(--green);
+    }
+
+    .live-badge.paused {
+      background: var(--red-soft);
+      color: var(--red);
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--green-bright);
+      box-shadow: 0 0 0 3px rgba(52, 199, 89, 0.22);
+    }
+
+    .live-badge.paused .dot {
+      background: var(--red-bright);
+      box-shadow: 0 0 0 3px rgba(255, 59, 48, 0.22);
+    }
+
+    .top-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    /* Apple Segmented Control */
+    .segmented {
+      display: inline-flex;
+      align-items: center;
+      background: rgba(15, 23, 42, 0.055);
+      padding: 4px;
+      border-radius: var(--radius-pill);
+      border: 1px solid rgba(15, 23, 42, 0.04);
+    }
+
     .mode-btn {
-      border: none; background: transparent; color: var(--muted);
-      padding: 6px 12px; border-radius: 7px; font-size: 12px; cursor: pointer; font-weight: 600;
-      transition: all .15s;
+      border: none;
+      background: transparent;
+      color: var(--ink-secondary);
+      padding: 7px 14px;
+      border-radius: var(--radius-pill);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.22s var(--ease);
     }
-    .mode-btn.active { background: var(--accent); color: #051320; }
+
+    .mode-btn:hover {
+      color: var(--ink);
+    }
+
+    .mode-btn.active {
+      background: #ffffff;
+      color: var(--ink);
+      box-shadow: 0 3px 10px rgba(15, 23, 42, 0.09), 0 1px 2px rgba(15, 23, 42, 0.05);
+    }
+
+    /* Buttons */
     .btn {
-      border: 1px solid var(--border); background: var(--bg-soft); color: var(--text);
-      padding: 8px 14px; border-radius: 9px; font-size: 13px; cursor: pointer; font-weight: 600;
-      transition: transform .08s, filter .15s, background .15s;
+      border: 1px solid var(--stroke);
+      background: rgba(255, 255, 255, 0.85);
+      color: var(--ink);
+      padding: 8px 16px;
+      border-radius: var(--radius-pill);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s var(--ease);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-family: inherit;
     }
-    .btn:hover { filter: brightness(1.14); }
-    .btn:active { transform: translateY(1px); }
-    .btn-primary { background: var(--accent); color: #051320; border-color: transparent; }
-    .btn-green { background: var(--green); color: #041c0d; border-color: transparent; }
-    .btn-danger { background: var(--red); color: #fff; border-color: transparent; }
-    .btn-amber { background: var(--amber); color: #1b1102; border-color: transparent; }
-    .btn-sm { padding: 5px 10px; font-size: 12px; border-radius: 7px; }
 
-    .kpi-grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-      gap: 14px; margin-top: 16px;
+    .btn:hover {
+      background: #ffffff;
+      transform: translateY(-1px);
+      box-shadow: 0 6px 16px rgba(15, 23, 42, 0.08);
     }
-    .card {
-      background: var(--bg-card); border: 1px solid var(--border);
-      border-radius: var(--radius); padding: 16px; box-shadow: var(--shadow);
-    }
-    .kpi-label { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; }
-    .kpi-val { font-size: 24px; font-weight: 700; margin: 8px 0 6px; }
-    .kpi-sub { font-size: 12px; color: var(--muted); line-height: 1.5; }
-    .bar { height: 7px; background: #1e293b; border-radius: 99px; overflow: hidden; margin-top: 8px; }
-    .bar > span { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), var(--purple)); transition: width .3s; }
-    .bar.warn > span { background: linear-gradient(90deg, var(--amber), var(--red)); }
 
+    .btn:active {
+      transform: scale(0.98);
+    }
+
+    .btn-primary {
+      background: var(--blue);
+      color: #ffffff;
+      border-color: transparent;
+      box-shadow: 0 6px 18px rgba(0, 113, 227, 0.24);
+    }
+
+    .btn-primary:hover {
+      background: var(--blue-hover);
+      color: #ffffff;
+    }
+
+    .btn-green {
+      background: linear-gradient(180deg, #34c759 0%, #24ad48 100%);
+      color: #ffffff;
+      border-color: transparent;
+      box-shadow: 0 6px 18px rgba(52, 199, 89, 0.26);
+    }
+
+    .btn-green:hover {
+      filter: brightness(1.04);
+      background: linear-gradient(180deg, #34c759 0%, #24ad48 100%);
+    }
+
+    .btn-danger {
+      background: var(--red-soft);
+      color: var(--red);
+      border-color: rgba(255, 59, 48, 0.18);
+    }
+
+    .btn-danger:hover {
+      background: var(--red-bright);
+      color: #ffffff;
+    }
+
+    .btn-amber {
+      background: var(--amber-soft);
+      color: var(--amber);
+      border-color: rgba(255, 159, 10, 0.22);
+    }
+
+    .btn-amber:hover {
+      background: var(--amber-bright);
+      color: #ffffff;
+    }
+
+    .btn-sm {
+      padding: 6px 13px;
+      font-size: 12px;
+    }
+
+    /* Bento KPI Cards */
+    .bento-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 16px;
+      margin-top: 22px;
+    }
+
+    @media (max-width: 1020px) {
+      .bento-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+
+    @media (max-width: 600px) {
+      .bento-grid { grid-template-columns: 1fr; }
+    }
+
+    .glass-card {
+      background: var(--glass);
+      backdrop-filter: blur(24px) saturate(180%);
+      -webkit-backdrop-filter: blur(24px) saturate(180%);
+      border: 1px solid var(--glass-border);
+      border-radius: var(--radius-xl);
+      padding: 20px 22px;
+      box-shadow: var(--shadow-md);
+      transition: transform 0.25s var(--ease), box-shadow 0.25s var(--ease);
+    }
+
+    .bento-card:hover {
+      transform: translateY(-2px);
+      box-shadow: var(--shadow-lg);
+    }
+
+    .kpi-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink-secondary);
+    }
+
+    .kpi-val {
+      font-size: 30px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      margin: 10px 0 6px;
+      color: var(--ink);
+      line-height: 1.1;
+    }
+
+    .kpi-unit {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--muted);
+      letter-spacing: 0;
+    }
+
+    .kpi-sub {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.55;
+    }
+
+    .bar {
+      height: 6px;
+      background: rgba(15, 23, 42, 0.07);
+      border-radius: var(--radius-pill);
+      overflow: hidden;
+      margin: 10px 0 8px;
+    }
+
+    .bar > span {
+      display: block;
+      height: 100%;
+      border-radius: var(--radius-pill);
+      background: linear-gradient(90deg, #34c759, #0071e3);
+      transition: width 0.4s var(--ease);
+    }
+
+    .bar.warn > span {
+      background: linear-gradient(90deg, #ff9f0a, #ff3b30);
+    }
+
+    /* Pill Navigation */
     .tabs {
-      display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px;
-      border-bottom: 1px solid var(--border); padding-bottom: 10px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 24px;
+      padding: 6px;
+      background: rgba(255, 255, 255, 0.56);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      border: 1px solid var(--glass-border);
+      border-radius: var(--radius-pill);
+      width: fit-content;
+      max-width: 100%;
+      box-shadow: var(--shadow-sm);
     }
+
     .tab {
-      border: 1px solid transparent; background: transparent; color: var(--muted);
-      padding: 8px 15px; border-radius: 9px; font-size: 13px; font-weight: 600; cursor: pointer;
+      border: none;
+      background: transparent;
+      color: var(--ink-secondary);
+      padding: 9px 18px;
+      border-radius: var(--radius-pill);
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.22s var(--ease);
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-family: inherit;
     }
-    .tab.active { background: var(--bg-soft); color: var(--accent); border-color: var(--border); }
+
+    .tab:hover {
+      color: var(--ink);
+      background: rgba(255, 255, 255, 0.55);
+    }
+
+    .tab.active {
+      background: var(--ink);
+      color: #ffffff;
+      box-shadow: 0 6px 16px rgba(29, 29, 31, 0.18);
+    }
+
     .tab-badge {
-      display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 99px;
-      background: var(--amber); color: #181002; font-size: 11px; font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 20px;
+      height: 20px;
+      padding: 0 6px;
+      border-radius: var(--radius-pill);
+      background: var(--red-bright);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 700;
     }
-    .panel { display: none; margin-top: 16px; }
-    .panel.active { display: block; }
 
-    .two-col { display: grid; grid-template-columns: 1.4fr 1fr; gap: 16px; }
-    @media (max-width: 960px) { .two-col { grid-template-columns: 1fr; } }
+    .panel {
+      display: none;
+      margin-top: 20px;
+      animation: fadeSlide 0.26s var(--ease);
+    }
 
-    h2 { margin: 0 0 12px; font-size: 15px; display: flex; align-items: center; justify-content: space-between; }
+    .panel.active {
+      display: block;
+    }
+
+    @keyframes fadeSlide {
+      from { opacity: 0; transform: translateY(8px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: 1.38fr 1fr;
+      gap: 18px;
+      align-items: start;
+    }
+
+    .two-col.even {
+      grid-template-columns: 1fr 1fr;
+    }
+
+    @media (max-width: 960px) {
+      .two-col, .two-col.even { grid-template-columns: 1fr; }
+    }
+
+    .stack {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+
+    .card-head h2 {
+      margin: 0;
+      font-size: 16.5px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+    }
+
+    .card-desc {
+      margin: -6px 0 14px;
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.55;
+    }
+
+    /* Soft Pills */
     .pill {
-      display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600;
-      padding: 3px 9px; border-radius: 99px; background: var(--bg-soft); border: 1px solid var(--border);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: var(--radius-pill);
+      background: rgba(15, 23, 42, 0.055);
+      color: var(--ink-secondary);
+      white-space: nowrap;
     }
-    .pill.ok { color: var(--green); border-color: rgba(34,197,94,.35); }
-    .pill.warn { color: var(--amber); border-color: rgba(245,158,11,.35); }
-    .pill.err { color: var(--red); border-color: rgba(239,68,68,.35); }
-    .pill.info { color: var(--accent); border-color: rgba(56,189,248,.35); }
 
-    .draft-item, .queue-item, .mute-item, .session-item {
-      background: var(--bg-soft); border: 1px solid var(--border); border-radius: 10px;
-      padding: 12px 14px; margin-bottom: 10px;
+    .pill.ok { background: var(--green-soft); color: var(--green); }
+    .pill.warn { background: var(--amber-soft); color: var(--amber); }
+    .pill.err { background: var(--red-soft); color: var(--red); }
+    .pill.info { background: var(--blue-soft); color: var(--blue); }
+
+    /* Inner Item Cards (Apple grouped list feel) */
+    .item-card {
+      background: var(--glass-strong);
+      border: 1px solid var(--stroke);
+      border-radius: var(--radius-lg);
+      padding: 16px 18px;
+      margin-bottom: 12px;
+      box-shadow: var(--shadow-sm);
     }
-    .draft-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
-    .incoming-box {
-      background: rgba(11,16,27,.75); border-left: 3px solid var(--accent);
-      padding: 8px 10px; border-radius: 6px; font-size: 13px; margin-bottom: 8px; white-space: pre-wrap;
+
+    .item-card:last-child { margin-bottom: 0; }
+
+    .item-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-bottom: 10px;
     }
+
+    /* WeChat-inspired chat bubble for incoming messages */
+    .chat-bubble-in {
+      background: #f2f4f7;
+      color: var(--ink);
+      padding: 11px 14px;
+      border-radius: 16px 16px 16px 6px;
+      font-size: 13.5px;
+      line-height: 1.6;
+      margin-bottom: 12px;
+      white-space: pre-wrap;
+      border: 1px solid rgba(15, 23, 42, 0.04);
+    }
+
+    .chat-bubble-label {
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-bottom: 5px;
+      font-weight: 600;
+    }
+
     textarea, input[type="text"], input[type="number"], input[type="password"], select {
-      width: 100%; background: #0c1322; border: 1px solid var(--border); color: var(--text);
-      border-radius: 8px; padding: 8px 10px; font-size: 13px; font-family: inherit;
+      width: 100%;
+      background: rgba(255, 255, 255, 0.92);
+      border: 1px solid var(--stroke-strong);
+      color: var(--ink);
+      border-radius: var(--radius-md);
+      padding: 10px 13px;
+      font-size: 13.5px;
+      font-family: inherit;
+      transition: border-color 0.18s, box-shadow 0.18s, background 0.18s;
+      outline: none;
     }
-    textarea { resize: vertical; min-height: 76px; }
-    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
-    .field label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
-    .row-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; align-items: center; }
 
-    .chip-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 12px; }
+    textarea:focus, input:focus, select:focus {
+      background: #ffffff;
+      border-color: var(--blue);
+      box-shadow: 0 0 0 4px rgba(0, 113, 227, 0.13);
+    }
+
+    textarea {
+      resize: vertical;
+      min-height: 88px;
+      line-height: 1.6;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px;
+    }
+
+    .field label {
+      display: block;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink-secondary);
+      margin-bottom: 6px;
+    }
+
+    .field-hint {
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-top: 4px;
+      line-height: 1.45;
+    }
+
+    .row-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+      align-items: center;
+    }
+
+    /* Friendly Pace Presets */
+    .preset-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+
+    @media (max-width: 720px) {
+      .preset-grid { grid-template-columns: 1fr; }
+    }
+
+    .preset-card {
+      text-align: left;
+      background: rgba(255, 255, 255, 0.86);
+      border: 1.5px solid var(--stroke);
+      border-radius: var(--radius-lg);
+      padding: 15px 16px;
+      cursor: pointer;
+      transition: all 0.22s var(--ease);
+      font-family: inherit;
+    }
+
+    .preset-card:hover {
+      border-color: var(--blue);
+      transform: translateY(-2px);
+      box-shadow: 0 10px 24px rgba(0, 113, 227, 0.10);
+    }
+
+    .preset-card.selected {
+      border-color: var(--blue);
+      background: linear-gradient(180deg, rgba(0, 113, 227, 0.07), rgba(255, 255, 255, 0.96));
+    }
+
+    .preset-title {
+      font-size: 14.5px;
+      font-weight: 700;
+      color: var(--ink);
+      margin-bottom: 5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .preset-desc {
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
+    /* Whitelist Chips */
+    .chip-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 10px 0 14px;
+    }
+
     .chip {
-      display: inline-flex; align-items: center; gap: 7px; padding: 5px 10px;
-      background: #172540; border: 1px solid #2b426d; border-radius: 99px; font-size: 12px;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 12px;
+      background: #ffffff;
+      border: 1px solid var(--stroke-strong);
+      border-radius: var(--radius-pill);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink);
+      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
     }
+
     .chip button {
-      border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 14px; padding: 0;
+      border: none;
+      background: rgba(15, 23, 42, 0.07);
+      color: var(--ink-secondary);
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      cursor: pointer;
+      font-size: 13px;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
     }
-    .chip button:hover { color: var(--red); }
 
-    .log-list { max-height: 440px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+    .chip button:hover {
+      background: var(--red-bright);
+      color: #fff;
+    }
+
+    .style-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-bottom: 8px;
+    }
+
+    .style-pill {
+      border: 1px solid var(--stroke);
+      background: rgba(255, 255, 255, 0.8);
+      color: var(--ink-secondary);
+      padding: 5px 11px;
+      border-radius: var(--radius-pill);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .style-pill:hover {
+      border-color: var(--blue);
+      color: var(--blue);
+      background: #ffffff;
+    }
+
+    /* Clean Disclosure Details */
+    details.advanced-box {
+      margin-top: 16px;
+      background: rgba(255, 255, 255, 0.56);
+      border: 1px solid var(--stroke);
+      border-radius: var(--radius-lg);
+      padding: 14px 16px;
+    }
+
+    details.advanced-box summary {
+      cursor: pointer;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--ink-secondary);
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    details.advanced-box summary::-webkit-details-marker { display: none; }
+    details.advanced-box summary::after {
+      content: "展开设置 ▾";
+      font-size: 12px;
+      color: var(--blue);
+    }
+    details.advanced-box[open] summary::after { content: "收起 ▴"; }
+    details.advanced-box[open] summary { margin-bottom: 14px; }
+
+    /* Logs */
+    .log-list {
+      max-height: 420px;
+      overflow-y: auto;
+      background: rgba(255, 255, 255, 0.72);
+      border: 1px solid var(--stroke);
+      border-radius: var(--radius-lg);
+      padding: 4px 10px;
+      font-size: 12.5px;
+    }
+
     .log-row {
-      display: grid; grid-template-columns: 76px 72px 130px 1fr; gap: 8px;
-      padding: 7px 8px; border-bottom: 1px solid rgba(36,49,77,.65); align-items: start;
+      display: grid;
+      grid-template-columns: 74px 86px 124px 1fr;
+      gap: 10px;
+      padding: 9px 6px;
+      border-bottom: 1px solid rgba(15, 23, 42, 0.05);
+      align-items: start;
     }
-    .log-row .lvl-error { color: var(--red); font-weight: 700; }
-    .log-row .lvl-warning { color: var(--amber); font-weight: 700; }
-    .log-row .lvl-info { color: var(--accent); }
-    .empty { color: var(--muted); font-size: 13px; text-align: center; padding: 26px 12px; border: 1px dashed var(--border); border-radius: 10px; }
 
-    .toast {
-      position: fixed; right: 22px; bottom: 22px; background: #172540; color: var(--text);
-      border: 1px solid var(--accent); padding: 11px 16px; border-radius: 10px;
-      box-shadow: var(--shadow); font-size: 13px; opacity: 0; pointer-events: none;
-      transform: translateY(10px); transition: all .2s; z-index: 99;
+    .log-row:last-child { border-bottom: none; }
+    .lvl-error { color: var(--red); font-weight: 700; }
+    .lvl-warning { color: var(--amber); font-weight: 700; }
+    .lvl-info { color: var(--blue); font-weight: 600; }
+
+    .empty {
+      color: var(--muted);
+      font-size: 13px;
+      text-align: center;
+      padding: 28px 16px;
+      background: rgba(255, 255, 255, 0.45);
+      border: 1px dashed rgba(15, 23, 42, 0.14);
+      border-radius: var(--radius-lg);
+      line-height: 1.6;
     }
-    .toast.show { opacity: 1; transform: translateY(0); }
+
+    .divider {
+      border: none;
+      border-top: 1px solid var(--stroke);
+      margin: 16px 0;
+    }
+
+    /* Apple-style Floating Toast */
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 28px;
+      transform: translateX(-50%) translateY(16px);
+      background: rgba(29, 29, 31, 0.90);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      color: #ffffff;
+      padding: 11px 20px;
+      border-radius: var(--radius-pill);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.22);
+      font-size: 13px;
+      font-weight: 500;
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.26s var(--ease);
+      z-index: 99;
+      max-width: 90vw;
+      text-align: center;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    .delay-caption {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 8px;
+    }
   </style>
 </head>
 <body>
+<div class="ambient-bg"></div>
+
 <div class="wrap">
-  <header>
+  <!-- Floating Liquid Glass Header -->
+  <header class="topbar">
     <div class="brand">
-      <div id="statusDot" class="dot"></div>
+      <div class="app-icon" aria-hidden="true">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+        </svg>
+      </div>
       <div>
-        <h1>WeChat 4.x AI 智能回复控制台</h1>
-        <p id="subHeadline">双适配器只读监听 · 4 阶段拟人随机延迟 · 4 级频控与保命熔断 · UIA 强校验防串台</p>
+        <div class="brand-title-row">
+          <h1>微信 AI 智能助理</h1>
+          <span id="statusBadge" class="live-badge"><span id="statusDot" class="dot"></span><span id="statusText">正常运行</span></span>
+        </div>
+        <p>本地安全运行 · 像真人一样停顿打字 · 你随时可以审核、改字或一键接管</p>
       </div>
     </div>
+
     <div class="top-actions">
-      <div class="mode-group" role="group" aria-label="运行模式">
-        <button class="mode-btn" data-mode="draft_approval" onclick="switchMode('draft_approval')">半自动草稿审批</button>
-        <button class="mode-btn" data-mode="whitelist_auto" onclick="switchMode('whitelist_auto')">白名单全自动</button>
-        <button class="mode-btn" data-mode="dry_run" onclick="switchMode('dry_run')">Dry-Run 演练</button>
+      <div class="segmented" role="group" aria-label="工作模式">
+        <button class="mode-btn" data-mode="draft_approval" onclick="switchMode('draft_approval')">人工先看再发</button>
+        <button class="mode-btn" data-mode="whitelist_auto" onclick="switchMode('whitelist_auto')">白名单自动回</button>
+        <button class="mode-btn" data-mode="dry_run" onclick="switchMode('dry_run')">演练模式</button>
       </div>
-      <button id="pauseBtn" class="btn btn-danger" onclick="togglePause()">一键急停</button>
+      <button id="pauseBtn" class="btn btn-danger" onclick="togglePause()">暂停回复</button>
       <button class="btn" onclick="refreshAll(true)">刷新</button>
     </div>
   </header>
 
-  <section class="kpi-grid">
-    <div class="card">
-      <div class="kpi-label"><span>L4 每日发送水位</span><span id="kpiDailyPct">0%</span></div>
-      <div class="kpi-val"><span id="kpiDaily">0</span> <span style="font-size:14px;color:var(--muted)">/ <span id="kpiDailyMax">80</span></span></div>
+  <!-- 4 Bento Status Cards -->
+  <section class="bento-grid">
+    <div class="glass-card bento-card">
+      <div class="kpi-top">
+        <span>今日已回复</span>
+        <span id="kpiDailyPct" class="pill ok">0%</span>
+      </div>
+      <div class="kpi-val"><span id="kpiDaily">0</span> <span class="kpi-unit">/ <span id="kpiDailyMax">80</span> 条</span></div>
       <div id="barDaily" class="bar"><span style="width:0%"></span></div>
-      <div class="kpi-sub" id="kpiBurstSub">连续活跃计数：0 / 8</div>
+      <div class="kpi-sub" id="kpiBurstSub">连续发满 8 条自动休息一会，更自然</div>
     </div>
-    <div class="card">
-      <div class="kpi-label"><span>L3 实时速率（1分 / 1小时）</span><span id="kpiActiveHours" class="pill ok">作息时段内</span></div>
-      <div class="kpi-val"><span id="kpi1m">0</span><span style="font-size:14px;color:var(--muted)">/分 · </span><span id="kpi1h">0</span><span style="font-size:14px;color:var(--muted)">/时</span></div>
+
+    <div class="glass-card bento-card">
+      <div class="kpi-top">
+        <span>防频繁保护</span>
+        <span id="kpiActiveHours" class="pill ok">工作时段内</span>
+      </div>
+      <div class="kpi-val">
+        <span id="kpi1m">0/2</span><span class="kpi-unit"> 每分 · </span>
+        <span id="kpi1h">0/25</span><span class="kpi-unit"> 每时</span>
+      </div>
       <div id="barHour" class="bar"><span style="width:0%"></span></div>
-      <div class="kpi-sub" id="kpiRestSub">全局冷却正常 · 连续失败：0 次</div>
+      <div class="kpi-sub" id="kpiRestSub">节奏健康 · 当前 AI：DeepSeek / 通用</div>
     </div>
-    <div class="card">
-      <div class="kpi-label"><span>微信监听与发送通道</span><span id="kpiListenerPill" class="pill info">local_db</span></div>
-      <div class="kpi-sub" style="margin-top:8px" id="kpiListenerText">检测中...</div>
-      <div class="kpi-sub" style="margin-top:6px" id="kpiSenderText">检测中...</div>
+
+    <div class="glass-card bento-card">
+      <div class="kpi-top">
+        <span>本机微信状态</span>
+        <span id="kpiListenerPill" class="pill info">检测中</span>
+      </div>
+      <div class="kpi-sub" style="margin-top:10px;color:var(--ink)" id="kpiListenerText">正在检查微信连接...</div>
+      <div class="kpi-sub" style="margin-top:6px" id="kpiSenderText">正在检查桌面窗口...</div>
     </div>
-    <div class="card">
-      <div class="kpi-label"><span>队列 · 草稿 · 静音</span><span id="kpiUptime">运行 0s</span></div>
-      <div class="kpi-val"><span id="kpiDrafts">0</span> <span style="font-size:13px;color:var(--muted)">待审草稿</span></div>
-      <div class="kpi-sub" id="kpiQueueSub">防抖聚合：0 · 待发队列：0 · 静音会话：0</div>
+
+    <div class="glass-card bento-card">
+      <div class="kpi-top">
+        <span>待你确认的草稿</span>
+        <span id="kpiUptime" class="pill">已运行 0 秒</span>
+      </div>
+      <div class="kpi-val"><span id="kpiDrafts">0</span> <span class="kpi-unit">条待审核</span></div>
+      <div class="kpi-sub" id="kpiQueueSub">等对方说完：0 · 排队待发：0 · 避让中：0</div>
     </div>
   </section>
 
-  <nav class="tabs">
-    <button class="tab active" data-tab="workspace" onclick="openTab('workspace')">草稿审批 & 队列 <span id="tabDraftBadge" class="tab-badge" style="display:none">0</span></button>
-    <button class="tab" data-tab="whitelist" onclick="openTab('whitelist')">白名单 & 静音熔断</button>
-    <button class="tab" data-tab="tuning" onclick="openTab('tuning')">随机延迟 & 频控调参</button>
-    <button class="tab" data-tab="models" onclick="openTab('models')">AI 模型 & 监听源</button>
-    <button class="tab" data-tab="sandbox" onclick="openTab('sandbox')">沙盒演练 & 审计日志</button>
+  <!-- Clean Pill Tabs -->
+  <nav class="tabs" aria-label="功能导航">
+    <button class="tab active" data-tab="workspace" onclick="openTab('workspace')">
+      消息审核 <span id="tabDraftBadge" class="tab-badge" style="display:none">0</span>
+    </button>
+    <button class="tab" data-tab="whitelist" onclick="openTab('whitelist')">允许回复谁</button>
+    <button class="tab" data-tab="models" onclick="openTab('models')">AI 性格与连接</button>
+    <button class="tab" data-tab="tuning" onclick="openTab('tuning')">回复节奏与安全</button>
+    <button class="tab" data-tab="sandbox" onclick="openTab('sandbox')">放心试玩与记录</button>
   </nav>
 
-  <!-- TAB 1: Drafts & Outbox -->
+  <!-- TAB 1: Workspace (Draft Approval + Outbox + Recent Sent) -->
   <section id="tab-workspace" class="panel active">
     <div class="two-col">
-      <div class="card">
-        <h2>待审批草稿箱 <span class="pill info">支持修改文案后再发</span></h2>
+      <div class="glass-card">
+        <div class="card-head">
+          <h2>待你确认的回复</h2>
+          <span class="pill info">直接改字后再发，零误发</span>
+        </div>
+        <p class="card-desc">AI 已经结合聊天上下文拟好草稿。不满意的地方可以直接在文本框里改，确认后再发到微信。</p>
         <div id="draftList"></div>
       </div>
-      <div style="display:flex;flex-direction:column;gap:16px">
-        <div class="card">
-          <h2>会话防抖聚合池 (Debounce) <span class="pill info">合并连发短句</span></h2>
+
+      <div class="stack">
+        <div class="glass-card">
+          <div class="card-head">
+            <h2>正在等对方说完</h2>
+            <span class="pill">自动合并连发短句</span>
+          </div>
           <div id="debounceList"></div>
         </div>
-        <div class="card">
-          <h2>全局单线程发送队列 (Outbox) <button class="btn btn-sm" onclick="clearOutbox()">清空队列</button></h2>
+
+        <div class="glass-card">
+          <div class="card-head">
+            <h2>排队等待发送</h2>
+            <button class="btn btn-sm" onclick="clearOutbox()">清空排队</button>
+          </div>
           <div id="outboxList"></div>
+        </div>
+
+        <div class="glass-card">
+          <div class="card-head">
+            <h2>最近发出的消息</h2>
+            <span class="pill ok">完整留痕</span>
+          </div>
+          <div id="recentSentList"></div>
         </div>
       </div>
     </div>
@@ -231,203 +954,295 @@
   <!-- TAB 2: Whitelist & Mutes -->
   <section id="tab-whitelist" class="panel">
     <div class="two-col">
-      <div class="card">
-        <h2>白名单管理 <span class="pill ok">仅白名单触发自动处理</span></h2>
+      <div class="glass-card">
+        <div class="card-head">
+          <h2>允许 AI 帮我回复的好友与群</h2>
+          <span class="pill ok">名单外一律不打扰</span>
+        </div>
+        <p class="card-desc">为了保护隐私和安全，只有加进下方白名单的联系人或群聊，AI 才会介入；群聊里默认只有有人 @你 时才回复。</p>
         <div class="row-actions" style="margin-top:0;margin-bottom:10px">
-          <input id="wlInput" type="text" placeholder="输入好友备注、群聊名称或 wxid / @chatroom" style="flex:1" />
-          <button class="btn btn-primary" onclick="addWhitelistManual()">添加白名单</button>
+          <input id="wlInput" type="text" placeholder="输入好友备注或群聊名称，例如：Alex" style="flex:1" />
+          <button class="btn btn-primary" onclick="addWhitelistManual()">添加</button>
         </div>
         <div id="wlChips" class="chip-list"></div>
-        <hr style="border:none;border-top:1px solid var(--border);margin:14px 0" />
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-          <strong style="font-size:13px">从本机微信最近会话一键添加</strong>
-          <div style="display:flex;gap:6px">
-            <input id="sessionSearch" type="text" placeholder="搜索昵称/备注..." style="width:160px;padding:5px 8px" />
-            <button class="btn btn-sm" onclick="loadSessions()">拉取会话</button>
+
+        <hr class="divider" />
+        <div class="card-head" style="margin-bottom:10px">
+          <strong style="font-size:14px">从最近的微信聊天里直接选</strong>
+          <div style="display:flex;gap:8px;align-items:center">
+            <input id="sessionSearch" type="text" placeholder="搜好友名字..." style="width:170px;padding:7px 11px" />
+            <button class="btn btn-sm" onclick="loadSessions()">刷新列表</button>
           </div>
         </div>
-        <div id="sessionList" style="max-height:320px;overflow-y:auto"></div>
+        <div id="sessionList" style="max-height:340px;overflow-y:auto"></div>
       </div>
-      <div style="display:flex;flex-direction:column;gap:16px">
-        <div class="card">
-          <h2>当前静音 / 熔断会话 <span class="pill warn">人工接管或超限自动静音</span></h2>
+
+      <div class="stack">
+        <div class="glass-card">
+          <div class="card-head">
+            <h2>正在安静避让的聊天</h2>
+            <span class="pill warn">你一说话，AI 就自动闭嘴</span>
+          </div>
+          <p class="card-desc">只要你亲自给某位好友发了消息，或该聊天聊得太频繁，AI 会自动暂停该会话一段时间，避免抢话。</p>
           <div id="muteList"></div>
         </div>
-        <div class="card">
-          <h2>黑名单 & 群聊触发词</h2>
+
+        <div class="glass-card">
+          <div class="card-head">
+            <h2>永不回复名单 & 群里喊什么才回</h2>
+          </div>
           <div class="field">
-            <label>永久黑名单（逗号分隔，优先级高于白名单）</label>
+            <label>永不自动回复（逗号隔开，优先级最高）</label>
             <input id="cfgBlacklist" type="text" />
           </div>
-          <div class="field" style="margin-top:10px">
-            <label>群聊触发关键词（逗号分隔，如 @我, AI助手）</label>
+          <div class="field" style="margin-top:12px">
+            <label>群聊触发词（群里包含这些词才理会，逗号隔开）</label>
             <input id="cfgGroupTriggers" type="text" />
           </div>
           <div class="row-actions">
-            <button class="btn btn-primary" onclick="saveFilterConfig()">保存过滤规则</button>
+            <button class="btn btn-primary" onclick="saveFilterConfig()">保存设置</button>
           </div>
         </div>
       </div>
     </div>
   </section>
 
-  <!-- TAB 3: Delay & Rate Limit Tuning -->
-  <section id="tab-tuning" class="panel">
-    <div class="two-col">
-      <div class="card">
-        <h2>4 阶段拟人随机延迟参数</h2>
-        <div class="form-grid">
-          <div class="field"><label>防抖最小等待 (秒)</label><input id="d_deb_min" type="number" step="0.5" /></div>
-          <div class="field"><label>防抖最大等待 (秒)</label><input id="d_deb_max" type="number" step="0.5" /></div>
-          <div class="field"><label>防抖最长封顶 (秒)</label><input id="d_deb_tot" type="number" step="1" /></div>
-          <div class="field"><label>思考对数正态 μ</label><input id="d_mu" type="number" step="0.1" /></div>
-          <div class="field"><label>思考对数正态 σ</label><input id="d_sigma" type="number" step="0.05" /></div>
-          <div class="field"><label>思考延迟区间上限 (秒)</label><input id="d_think_max" type="number" step="1" /></div>
-          <div class="field"><label>模拟打字最低速率 (字/秒)</label><input id="d_cps_min" type="number" step="0.5" /></div>
-          <div class="field"><label>模拟打字最高速率 (字/秒)</label><input id="d_cps_max" type="number" step="0.5" /></div>
-          <div class="field"><label>全局消息最小间隔 (秒)</label><input id="d_gap_min" type="number" step="1" /></div>
-          <div class="field"><label>全局消息最大间隔 (秒)</label><input id="d_gap_max" type="number" step="1" /></div>
-          <div class="field"><label>长文拆段阈值 (字, 0=不拆)</label><input id="d_split" type="number" step="10" /></div>
-          <div class="field"><label>作息时段启用</label>
-            <select id="d_active_en"><option value="true">启用（非活跃时段自动转草稿）</option><option value="false">关闭（全天允许）</option></select>
-          </div>
-          <div class="field"><label>活跃开始小时 (0–23)</label><input id="d_active_s" type="number" min="0" max="23" /></div>
-          <div class="field"><label>活跃结束小时 (0–23)</label><input id="d_active_e" type="number" min="0" max="23" /></div>
-        </div>
-      </div>
-      <div class="card">
-        <h2>4 级频控 & 4 大保命熔断器</h2>
-        <div class="form-grid">
-          <div class="field"><label>L1 单聊冷却 (秒)</label><input id="r_cd" type="number" /></div>
-          <div class="field"><label>L2 单聊 10 分钟上限</label><input id="r_c10" type="number" /></div>
-          <div class="field"><label>L2 单聊每日上限</label><input id="r_cday" type="number" /></div>
-          <div class="field"><label>L3 全局 1 分钟上限</label><input id="r_g1m" type="number" /></div>
-          <div class="field"><label>L3 全局 1 小时上限</label><input id="r_g1h" type="number" /></div>
-          <div class="field"><label>L4 全局每日硬封顶</label><input id="r_gday" type="number" /></div>
-          <div class="field"><label>连发 N 条后全局强休</label><input id="r_burst_n" type="number" /></div>
-          <div class="field"><label>全局强休最短 (秒)</label><input id="r_burst_min" type="number" /></div>
-          <div class="field"><label>人工接管静音时长 (秒)</label><input id="r_human" type="number" /></div>
-          <div class="field"><label>互轰检测窗口/轮次上限</label><input id="r_pp_rounds" type="number" /></div>
-          <div class="field"><label>桌面发送连败熔断次数</label><input id="r_fail_max" type="number" /></div>
-        </div>
-        <div class="field" style="margin-top:12px">
-          <label>敏感业务关键词（命中即强制转人工草稿，逗号分隔）</label>
-          <input id="r_sensitive" type="text" />
-        </div>
-      </div>
-    </div>
-    <div class="row-actions" style="margin-top:14px">
-      <button class="btn btn-primary" onclick="saveTuningConfig()">热更新并保存延迟与频控参数</button>
-    </div>
-  </section>
-
-  <!-- TAB 4: Models & Listener -->
+  <!-- TAB 3: AI Style & Connection -->
   <section id="tab-models" class="panel">
     <div class="two-col">
-      <div class="card">
-        <h2>AI 回复大脑配置 <button class="btn btn-sm" onclick="testLLM()">测试接口连通性</button></h2>
+      <div class="glass-card">
+        <div class="card-head">
+          <h2>AI 大脑与说话风格</h2>
+          <button class="btn btn-sm" onclick="testLLM()">测一下能不能连上</button>
+        </div>
+        <p class="card-desc">填入你的 DeepSeek、OpenAI 或 Dify 密钥就能用；如果只是先体验流程，选“免费模拟体验”无需填 Key。</p>
+
         <div class="form-grid">
           <div class="field">
-            <label>AI 引擎类型</label>
+            <label>使用哪种 AI 引擎</label>
             <select id="m_provider">
-              <option value="openai_compat">OpenAI 兼容（DeepSeek / OpenAI / 硅基流动 / Ollama）</option>
-              <option value="dify">Dify Chat-Messages 工作流 API</option>
-              <option value="mock_echo">本地沙盒 Mock 模型（零费用演练）</option>
+              <option value="openai_compat">DeepSeek / OpenAI 等通用大模型（推荐）</option>
+              <option value="dify">Dify 知识库工作流</option>
+              <option value="mock_echo">免费模拟体验（不消耗额度）</option>
             </select>
           </div>
-          <div class="field"><label>上下文记忆条数</label><input id="m_ctx" type="number" min="1" max="40" /></div>
-          <div class="field"><label>单次回复字数上限</label><input id="m_maxc" type="number" min="20" max="2000" /></div>
+          <div class="field">
+            <label>记住最近几句聊天</label>
+            <input id="m_ctx" type="number" min="1" max="40" />
+          </div>
+          <div class="field">
+            <label>每次回复最多多少字</label>
+            <input id="m_maxc" type="number" min="20" max="2000" />
+          </div>
         </div>
-        <hr style="border:none;border-top:1px solid var(--border);margin:14px 0" />
-        <strong style="font-size:13px">OpenAI 兼容配置</strong>
-        <div class="form-grid" style="margin-top:8px">
-          <div class="field"><label>Base URL</label><input id="m_oai_url" type="text" /></div>
-          <div class="field"><label>Model 名称</label><input id="m_oai_model" type="text" /></div>
-          <div class="field"><label>API Key（保存时自动脱敏）</label><input id="m_oai_key" type="password" placeholder="留空或保持掩码则不覆盖" /></div>
+
+        <hr class="divider" />
+        <strong style="font-size:13.5px;display:block;margin-bottom:10px">通用大模型设置（DeepSeek / OpenAI / 硅基流动 / 本地 Ollama）</strong>
+        <div class="form-grid">
+          <div class="field"><label>接口地址 (Base URL)</label><input id="m_oai_url" type="text" /></div>
+          <div class="field"><label>模型名称</label><input id="m_oai_model" type="text" /></div>
+          <div class="field"><label>API 密钥（界面自动打码隐藏）</label><input id="m_oai_key" type="password" placeholder="粘贴你的 sk-... 密钥" /></div>
         </div>
-        <hr style="border:none;border-top:1px solid var(--border);margin:14px 0" />
-        <strong style="font-size:13px">Dify 工作流配置</strong>
-        <div class="form-grid" style="margin-top:8px">
-          <div class="field"><label>Dify Base URL</label><input id="m_dify_url" type="text" /></div>
-          <div class="field"><label>Dify App API Key</label><input id="m_dify_key" type="password" placeholder="app-..." /></div>
+
+        <hr class="divider" />
+        <strong style="font-size:13.5px;display:block;margin-bottom:10px">如果用 Dify 知识库（可选）</strong>
+        <div class="form-grid">
+          <div class="field"><label>Dify 地址</label><input id="m_dify_url" type="text" /></div>
+          <div class="field"><label>Dify 应用密钥</label><input id="m_dify_key" type="password" placeholder="粘贴 app-... 密钥" /></div>
         </div>
-        <div class="field" style="margin-top:12px">
-          <label>System Prompt（人设与回复边界）</label>
+
+        <div class="field" style="margin-top:14px">
+          <label>教 AI 怎么说话（人设提示词）</label>
+          <div class="style-pills">
+            <button type="button" class="style-pill" onclick="applyPromptPreset('friend')">✨ 自然熟人风</button>
+            <button type="button" class="style-pill" onclick="applyPromptPreset('service')">🤝 礼貌专业客服</button>
+            <button type="button" class="style-pill" onclick="applyPromptPreset('brief')">⚡ 极简干练风</button>
+          </div>
           <textarea id="m_prompt"></textarea>
         </div>
+
         <div class="row-actions">
-          <button class="btn btn-primary" onclick="saveModelAndListener()">保存模型与监听配置</button>
+          <button class="btn btn-primary" onclick="saveModelAndListener()">保存全部连接设置</button>
           <span id="llmHealthBadge" class="kpi-sub"></span>
         </div>
       </div>
 
-      <div class="card">
-        <h2>双适配器监听源 & 桌面发送器</h2>
+      <div class="glass-card">
+        <div class="card-head">
+          <h2>本机微信读取与安全锁</h2>
+          <span class="pill ok">零 Hook 安全模式</span>
+        </div>
+        <p class="card-desc">系统不会破解或修改微信客户端。普通用户保持默认即可，换电脑独立部署时可一键切换为纯桌面扫描。</p>
+
         <div class="field">
-          <label>消息监听适配器</label>
+          <label>怎么感知新消息</label>
           <select id="l_mode">
-            <option value="local_db">local_db（复用本机微信 4.x 只读模块 · 推荐 · 精准识别人工接管）</option>
-            <option value="uia">uia（纯桌面 UIA 红点扫描 · 零数据库依赖 · 适合独立交付）</option>
+            <option value="local_db">本机只读数据库模式（推荐 · 你一说话 AI 立刻避让）</option>
+            <option value="uia">纯桌面红点扫描（免装插件 · 拷贝到新电脑直接用）</option>
           </select>
         </div>
-        <div class="field" style="margin-top:10px">
-          <label>轮询间隔 (秒)</label>
-          <input id="l_poll" type="number" step="0.5" min="0.5" max="60" />
-        </div>
-        <div class="field" style="margin-top:10px">
-          <label>本机 wechat-readonly 只读插件目录（仅 local_db 模式使用）</label>
-          <input id="l_plugin_dir" type="text" />
-        </div>
-        <div class="field" style="margin-top:10px">
-          <label>发送前窗口标题强校验（防串台核心安全锁）</label>
+
+        <div class="field" style="margin-top:12px">
+          <label>发消息前核对聊天对象名字（防发错人安全锁）</label>
           <select id="s_verify">
-            <option value="true">开启（强校验一致才按回车，推荐始终开启）</option>
-            <option value="false">关闭（不推荐，仅特殊自绘界面调试用）</option>
+            <option value="true">开启（强力推荐：名字完全对上才发）</option>
+            <option value="false">关闭（仅特殊排查时临时使用）</option>
           </select>
         </div>
-        <div class="field" style="margin-top:10px">
-          <label>发送后恢复用户原剪贴板文本</label>
+
+        <div class="field" style="margin-top:12px">
+          <label>发完消息自动还原你原来的剪贴板</label>
           <select id="s_clip">
-            <option value="true">开启</option>
+            <option value="true">开启（不覆盖你复制过的内容）</option>
             <option value="false">关闭</option>
           </select>
         </div>
+
+        <details class="advanced-box">
+          <summary>进阶路径与扫描间隔</summary>
+          <div class="field">
+            <label>每隔几秒看一次新消息</label>
+            <input id="l_poll" type="number" step="0.5" min="0.5" max="60" />
+          </div>
+          <div class="field" style="margin-top:12px">
+            <label>wechat-readonly 只读模块目录（留空自动查找）</label>
+            <input id="l_plugin_dir" type="text" placeholder="留空自动探测本机默认插件路径" />
+          </div>
+        </details>
       </div>
     </div>
   </section>
 
-  <!-- TAB 5: Sandbox & Audit Logs -->
-  <section id="tab-sandbox" class="panel">
-    <div class="card" style="margin-bottom:16px">
-      <h2>全链路沙盒演练器 <span class="pill ok">仅在沙盒内跑通，绝不向真实微信发消息</span></h2>
-      <div class="row-actions" style="margin-top:0">
-        <button class="btn btn-primary" onclick="simBurst()">① 模拟好友连发 3 句（演示防抖合并）</button>
-        <button class="btn btn-amber" onclick="simSensitive()">② 模拟敏感词「报价+转账」（演示降级草稿）</button>
-        <button class="btn btn-danger" onclick="simHuman()">③ 模拟主人手动插话（演示人工接管静音）</button>
+  <!-- TAB 4: Pace & Safety Guardrails -->
+  <section id="tab-tuning" class="panel">
+    <div class="glass-card">
+      <div class="card-head">
+        <h2>一键选好回复节奏（省心预设）</h2>
+        <span class="pill info">点一下即自动配好全部防风控参数</span>
       </div>
-      <div class="row-actions" style="margin-top:12px">
-        <input id="simChat" type="text" value="Alex(沙盒测试)" style="width:180px" />
-        <input id="simText" type="text" placeholder="自定义模拟对方发来的消息..." style="flex:1" />
-        <button class="btn btn-green" onclick="simCustom()">发送单条模拟来信</button>
+      <div class="preset-grid">
+        <button type="button" class="preset-card" id="preset-safe" onclick="applyPacePreset('safe')">
+          <div class="preset-title"><span>🐢 超稳保守</span><span class="pill ok">新号推荐</span></div>
+          <div class="preset-desc">每天最多发 40 条，等对方说完 6–12 秒再想一会，最接近日常慢节奏聊天。</div>
+        </button>
+        <button type="button" class="preset-card" id="preset-balanced" onclick="applyPacePreset('balanced')">
+          <div class="preset-title"><span>⚖️ 日常均衡</span><span class="pill info">默认推荐</span></div>
+          <div class="preset-desc">每天最多发 80 条，4–9 秒合并连发短句，长回复自动拆两段发送。</div>
+        </button>
+        <button type="button" class="preset-card" id="preset-fast" onclick="applyPacePreset('fast')">
+          <div class="preset-title"><span>⚡ 高效辅助</span><span class="pill warn">高频咨询</span></div>
+          <div class="preset-desc">每天最多发 120 条，3–6 秒快速聚合回复，依然保留全套熔断保护。</div>
+        </button>
+      </div>
+
+      <div class="two-col even">
+        <div class="item-card">
+          <strong style="font-size:14px;display:block;margin-bottom:10px">🌙 作息休息时间（半夜不乱发）</strong>
+          <div class="form-grid">
+            <div class="field">
+              <label>夜间自动转草稿</label>
+              <select id="d_active_en">
+                <option value="true">开启（休息时间只存草稿不自动发）</option>
+                <option value="false">关闭（全天 24 小时允许）</option>
+              </select>
+            </div>
+            <div class="field"><label>早上几点开始 (0–23)</label><input id="d_active_s" type="number" min="0" max="23" /></div>
+            <div class="field"><label>晚上几点结束 (0–23)</label><input id="d_active_e" type="number" min="0" max="23" /></div>
+          </div>
+        </div>
+
+        <div class="item-card">
+          <strong style="font-size:14px;display:block;margin-bottom:10px">🛡️ 敏感词保护（提到这些词一定先问你）</strong>
+          <div class="field">
+            <label>只要聊天或草稿里出现以下任意词语，立刻拦截转为人工确认（逗号隔开）</label>
+            <input id="r_sensitive" type="text" />
+          </div>
+        </div>
+      </div>
+
+      <details class="advanced-box">
+        <summary>精细节奏与 4 级频控参数（适合进阶用户手动微调）</summary>
+        <div class="two-col even">
+          <div>
+            <strong style="font-size:13px;color:var(--ink-secondary);display:block;margin-bottom:10px">拟人停顿与拆段</strong>
+            <div class="form-grid">
+              <div class="field"><label>等对方说完最短 (秒)</label><input id="d_deb_min" type="number" step="0.5" /></div>
+              <div class="field"><label>等对方说完最长 (秒)</label><input id="d_deb_max" type="number" step="0.5" /></div>
+              <div class="field"><label>合并连发封顶 (秒)</label><input id="d_deb_tot" type="number" step="1" /></div>
+              <div class="field"><label>思考分布 μ</label><input id="d_mu" type="number" step="0.1" /></div>
+              <div class="field"><label>思考分布 σ</label><input id="d_sigma" type="number" step="0.05" /></div>
+              <div class="field"><label>思考最长 (秒)</label><input id="d_think_max" type="number" step="1" /></div>
+              <div class="field"><label>打字最慢 (字/秒)</label><input id="d_cps_min" type="number" step="0.5" /></div>
+              <div class="field"><label>打字最快 (字/秒)</label><input id="d_cps_max" type="number" step="0.5" /></div>
+              <div class="field"><label>两条回复最小间隔 (秒)</label><input id="d_gap_min" type="number" step="1" /></div>
+              <div class="field"><label>两条回复最大间隔 (秒)</label><input id="d_gap_max" type="number" step="1" /></div>
+              <div class="field"><label>超过多少字拆成两句 (0=不拆)</label><input id="d_split" type="number" step="10" /></div>
+            </div>
+          </div>
+          <div>
+            <strong style="font-size:13px;color:var(--ink-secondary);display:block;margin-bottom:10px">频控上限与熔断</strong>
+            <div class="form-grid">
+              <div class="field"><label>同一好友最小冷却 (秒)</label><input id="r_cd" type="number" /></div>
+              <div class="field"><label>同一好友 10 分钟上限</label><input id="r_c10" type="number" /></div>
+              <div class="field"><label>同一好友每天上限</label><input id="r_cday" type="number" /></div>
+              <div class="field"><label>全账号每分钟上限</label><input id="r_g1m" type="number" /></div>
+              <div class="field"><label>全账号每小时上限</label><input id="r_g1h" type="number" /></div>
+              <div class="field"><label>全账号每天硬上限</label><input id="r_gday" type="number" /></div>
+              <div class="field"><label>连发几条强制休息</label><input id="r_burst_n" type="number" /></div>
+              <div class="field"><label>强制休息至少 (秒)</label><input id="r_burst_min" type="number" /></div>
+              <div class="field"><label>你亲自回复后避让 (秒)</label><input id="r_human" type="number" /></div>
+              <div class="field"><label>防机器人互刷轮次上限</label><input id="r_pp_rounds" type="number" /></div>
+              <div class="field"><label>发信连续失败几次急停</label><input id="r_fail_max" type="number" /></div>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <div class="row-actions" style="margin-top:16px">
+        <button class="btn btn-primary" onclick="saveTuningConfig()">保存节奏与安全设置</button>
       </div>
     </div>
-    <div class="card">
-      <h2>实时审计日志
-        <div style="display:flex;gap:8px;align-items:center">
-          <select id="logCat" style="width:140px;padding:4px 8px" onchange="loadLogs()">
-            <option value="">全部分类</option>
-            <option value="debounce">防抖聚合</option>
-            <option value="rate_limit">频控拦截</option>
-            <option value="breaker">安全熔断</option>
-            <option value="draft">草稿审批</option>
-            <option value="queue">发送队列</option>
-            <option value="sender">桌面发送</option>
-            <option value="llm">AI 推理</option>
-          </select>
-          <button class="btn btn-sm" onclick="loadLogs()">刷新日志</button>
+  </section>
+
+  <!-- TAB 5: Sandbox & Logs -->
+  <section id="tab-sandbox" class="panel">
+    <div class="stack">
+      <div class="glass-card">
+        <div class="card-head">
+          <h2>零风险试玩区</h2>
+          <span class="pill ok">只在本页面演练，绝对不会给真实微信好友发消息</span>
         </div>
-      </h2>
-      <div id="logList" class="log-list"></div>
+        <p class="card-desc">刚上手不确定效果？点下面三个按钮，马上就能看到“合并连发”、“敏感词拦截”和“你一插话 AI 自动闭嘴”的真实效果。</p>
+        <div class="row-actions" style="margin-top:0">
+          <button class="btn btn-primary" onclick="simBurst()">① 模拟好友连发 3 句话</button>
+          <button class="btn btn-amber" onclick="simSensitive()">② 模拟对方问「报价 + 转账」</button>
+          <button class="btn btn-danger" onclick="simHuman()">③ 模拟你自己插话接管</button>
+        </div>
+        <div class="row-actions" style="margin-top:14px">
+          <input id="simChat" type="text" value="Alex(沙盒测试)" style="width:190px" />
+          <input id="simText" type="text" placeholder="或者自己输入一句模拟好友发来的话..." style="flex:1;min-width:220px" />
+          <button class="btn btn-green" onclick="simCustom()">模拟发来一条</button>
+        </div>
+      </div>
+
+      <div class="glass-card">
+        <div class="card-head">
+          <h2>运行记录</h2>
+          <div style="display:flex;gap:8px;align-items:center">
+            <select id="logCat" style="width:155px;padding:7px 11px" onchange="loadLogs()">
+              <option value="">全部记录</option>
+              <option value="draft">草稿审核</option>
+              <option value="debounce">合并连发</option>
+              <option value="sender">消息发送</option>
+              <option value="breaker">自动避让/拦截</option>
+              <option value="rate_limit">防频繁保护</option>
+              <option value="llm">AI 生成</option>
+            </select>
+            <button class="btn btn-sm" onclick="loadLogs()">刷新记录</button>
+          </div>
+        </div>
+        <div id="logList" class="log-list"></div>
+      </div>
     </div>
   </section>
 </div>
@@ -436,6 +1251,35 @@
 
 <script>
 let currentConfig = null;
+let lastDraftsSignature = '';
+const draftEdits = new Map();
+
+const CAT_LABELS = {
+  draft: '草稿审核',
+  debounce: '合并连发',
+  sender: '消息发送',
+  queue: '发送排队',
+  breaker: '安全避让',
+  rate_limit: '节奏保护',
+  llm: 'AI 生成',
+  config: '设置更新',
+  control: '启停控制',
+  listener: '微信连接',
+  filter: '名单过滤',
+  system: '系统状态',
+};
+
+const PROVIDER_LABELS = {
+  openai_compat: 'DeepSeek / 通用大模型',
+  dify: 'Dify 知识库',
+  mock_echo: '免费模拟体验',
+};
+
+const MODE_LABELS = {
+  draft_approval: '人工先看再发',
+  whitelist_auto: '白名单自动回',
+  dry_run: '演练模式',
+};
 
 function showToast(msg) {
   const t = document.getElementById('toast');
@@ -461,27 +1305,57 @@ function fmtTime(ts) {
   return d.toTimeString().slice(0, 8);
 }
 
+function fmtUptime(sec) {
+  sec = Math.max(0, Number(sec) || 0);
+  if (sec < 60) return `已运行 ${sec} 秒`;
+  const m = Math.floor(sec / 60);
+  if (m < 60) return `已运行 ${m} 分钟`;
+  const h = Math.floor(m / 60);
+  return `已运行 ${h} 小时 ${m % 60} 分`;
+}
+
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function humanizeListener(l) {
+  if (l.ok) {
+    return l.mode === 'local_db'
+      ? '读取正常：已连上本机微信（你插话会自动避让）'
+      : '读取正常：桌面红点监听已就绪';
+  }
+  if (l.mode === 'uia') {
+    return '提醒：请把电脑微信主窗口打开在桌面上（不要缩进托盘）';
+  }
+  return '读取未就绪：' + (l.detail || '请检查微信是否已登录');
+}
+
+function humanizeSender(s) {
+  if (s.window_ready) return '发送窗口：微信已展开，随时可以安全发送';
+  if (s.ok) return '发送窗口：已找到微信，正式发消息前把微信窗口点出来即可';
+  return '发送窗口：未检测到电脑微信，请先打开并登录微信';
 }
 
 function openTab(name) {
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + name));
-  if (name === 'whitelist') loadSessions();
-  if (name === 'sandbox') loadLogs();
+  if (name === 'whitelist') loadSessions().catch(() => {});
+  if (name === 'sandbox') loadLogs().catch(() => {});
 }
 
 async function refreshStatus() {
   const s = await api('/api/status');
-  const dot = document.getElementById('statusDot');
-  dot.classList.toggle('paused', !!s.paused);
+  const badge = document.getElementById('statusBadge');
+  const statusText = document.getElementById('statusText');
+  badge.classList.toggle('paused', !!s.paused);
+  statusText.textContent = s.paused ? '已暂停' : '正常运行';
+
   const pauseBtn = document.getElementById('pauseBtn');
   if (s.paused) {
     pauseBtn.textContent = '恢复运行';
     pauseBtn.className = 'btn btn-green';
   } else {
-    pauseBtn.textContent = '一键急停';
+    pauseBtn.textContent = '暂停回复';
     pauseBtn.className = 'btn btn-danger';
   }
 
@@ -491,50 +1365,62 @@ async function refreshStatus() {
   const dailyPct = Math.min(100, Math.round((rl.global_daily / Math.max(1, rl.global_daily_max)) * 100));
   document.getElementById('kpiDaily').textContent = rl.global_daily;
   document.getElementById('kpiDailyMax').textContent = rl.global_daily_max;
-  document.getElementById('kpiDailyPct').textContent = dailyPct + '%';
+  const pctEl = document.getElementById('kpiDailyPct');
+  pctEl.textContent = dailyPct + '%';
+  pctEl.className = 'pill ' + (dailyPct >= 75 ? 'warn' : 'ok');
+
   const barDaily = document.getElementById('barDaily');
   barDaily.classList.toggle('warn', dailyPct >= 75);
   barDaily.firstElementChild.style.width = dailyPct + '%';
   document.getElementById('kpiBurstSub').textContent =
-    `连续活跃计数：${rl.burst_counter} / ${rl.burst_rest_after_count}` +
-    (rl.global_rest_remaining_sec > 0 ? `（强休剩 ${rl.global_rest_remaining_sec}s）` : '');
+    rl.global_rest_remaining_sec > 0
+      ? `正在自然休息中，还剩 ${rl.global_rest_remaining_sec} 秒`
+      : `已连续回复 ${rl.burst_counter}/${rl.burst_rest_after_count} 条 · 满额会自动休息一会`;
 
   document.getElementById('kpi1m').textContent = `${rl.global_1min}/${rl.global_1min_max}`;
   document.getElementById('kpi1h').textContent = `${rl.global_1hour}/${rl.global_1hour_max}`;
   const hourPct = Math.min(100, Math.round((rl.global_1hour / Math.max(1, rl.global_1hour_max)) * 100));
   document.getElementById('barHour').firstElementChild.style.width = hourPct + '%';
+
   const ah = document.getElementById('kpiActiveHours');
-  ah.textContent = s.active_hours_ok ? '作息时段内' : '非活跃时段(转草稿)';
+  ah.textContent = s.active_hours_ok ? '工作时段内' : '休息时段(仅存草稿)';
   ah.className = 'pill ' + (s.active_hours_ok ? 'ok' : 'warn');
   document.getElementById('kpiRestSub').textContent =
-    `连续失败：${rl.consecutive_failures}/${rl.max_consecutive_send_failures} · 模型：${s.llm_provider}`;
+    `当前 AI：${PROVIDER_LABELS[s.llm_provider] || s.llm_provider} · 异常重试 ${rl.consecutive_failures}/${rl.max_consecutive_send_failures}`;
 
   const lp = document.getElementById('kpiListenerPill');
-  lp.textContent = s.listener.mode + (s.listener.ok ? ' ✓' : ' !');
+  lp.textContent = s.listener.ok ? '已连接' : '待展开微信';
   lp.className = 'pill ' + (s.listener.ok ? 'ok' : 'warn');
-  document.getElementById('kpiListenerText').textContent = '监听：' + s.listener.detail;
-  document.getElementById('kpiSenderText').textContent = '发送：' + s.sender.detail;
+  document.getElementById('kpiListenerText').textContent = humanizeListener(s.listener);
+  document.getElementById('kpiSenderText').textContent = humanizeSender(s.sender);
 
-  document.getElementById('kpiUptime').textContent = `运行 ${s.uptime_sec}s`;
+  document.getElementById('kpiUptime').textContent = fmtUptime(s.uptime_sec);
   document.getElementById('kpiDrafts').textContent = s.pending_drafts_count;
-  const badge = document.getElementById('tabDraftBadge');
-  badge.style.display = s.pending_drafts_count > 0 ? 'inline-block' : 'none';
-  badge.textContent = s.pending_drafts_count;
+  const tabBadge = document.getElementById('tabDraftBadge');
+  tabBadge.style.display = s.pending_drafts_count > 0 ? 'inline-flex' : 'none';
+  tabBadge.textContent = s.pending_drafts_count;
   document.getElementById('kpiQueueSub').textContent =
-    `防抖聚合：${s.debouncing.length} · 待发队列：${s.outbox.length} · 静音会话：${rl.active_mutes.length}`;
+    `等对方说完：${s.debouncing.length} · 排队待发：${s.outbox.length} · 避让中：${rl.active_mutes.length}`;
 
   renderDebouncing(s.debouncing);
   renderOutbox(s.outbox, s.currently_sending);
+  renderRecentSent(s.recent_sent || []);
   renderMutes(rl.active_mutes);
 }
 
 function renderDebouncing(items) {
   const el = document.getElementById('debounceList');
-  if (!items.length) { el.innerHTML = '<div class="empty">当前无防抖聚合中的会话</div>'; return; }
+  if (!items.length) {
+    el.innerHTML = '<div class="empty">当前没有正在连发输入的好友</div>';
+    return;
+  }
   el.innerHTML = items.map(it => `
-    <div class="queue-item">
-      <div class="draft-meta"><strong>${esc(it.chat_title)}</strong><span class="pill info">已攒 ${it.buffered_count} 条 · ${it.remaining_sec}s 后合并</span></div>
-      <div style="font-size:12px;color:var(--muted)">${esc(it.preview)}</div>
+    <div class="item-card">
+      <div class="item-meta">
+        <strong style="color:var(--ink)">${esc(it.chat_title)}</strong>
+        <span class="pill info">已攒 ${it.buffered_count} 句 · ${it.remaining_sec} 秒后一起回</span>
+      </div>
+      <div style="font-size:13px;color:var(--ink-secondary)">${esc(it.preview)}</div>
     </div>`).join('');
 }
 
@@ -542,66 +1428,112 @@ function renderOutbox(items, sending) {
   const el = document.getElementById('outboxList');
   let html = '';
   if (sending) {
-    html += `<div class="queue-item" style="border-color:var(--green)">
-      <div class="draft-meta"><strong>正在发送：${esc(sending.chat_title)}</strong><span class="pill ok">任务 #${sending.job_id}</span></div>
+    html += `<div class="item-card" style="border-color:rgba(52,199,89,0.45);background:rgba(52,199,89,0.06)">
+      <div class="item-meta" style="margin-bottom:0">
+        <strong style="color:var(--green)">正在发送给：${esc(sending.chat_title)}</strong>
+        <span class="pill ok">执行中</span>
+      </div>
     </div>`;
   }
   if (!items.length && !sending) {
-    el.innerHTML = '<div class="empty">发送队列空闲</div>';
+    el.innerHTML = '<div class="empty">当前没有排队待发的消息</div>';
     return;
   }
   html += items.map(j => `
-    <div class="queue-item">
-      <div class="draft-meta">
-        <strong>#${j.job_id} ${esc(j.chat_title)}</strong>
-        <span class="pill ${j.dry_run ? 'info' : 'warn'}">${j.dry_run ? 'Dry-Run' : '真实发送'} · 倒计时 ${j.wait_remaining_sec}s</span>
+    <div class="item-card">
+      <div class="item-meta">
+        <strong style="color:var(--ink)">${esc(j.chat_title)}</strong>
+        <span class="pill ${j.dry_run ? 'info' : 'warn'}">${j.dry_run ? '演练发送' : '真实发送'} · 约 ${j.wait_remaining_sec} 秒后</span>
       </div>
-      <div style="font-size:13px">${esc(j.reply_preview)}</div>
-      <div style="font-size:11px;color:var(--muted);margin-top:5px">分段：${j.segments} · 读 ${j.delay_plan.read_sec ?? '-'}s + 想 ${j.delay_plan.think_sec ?? '-'}s + 打字 ${j.delay_plan.type_sec ?? '-'}s</div>
+      <div style="font-size:13px;color:var(--ink-secondary);line-height:1.55">${esc(j.reply_preview)}</div>
+      <div style="font-size:11.5px;color:var(--muted);margin-top:6px">分 ${j.segments} 条发出 · 模拟真人阅读思考打字节奏</div>
     </div>`).join('');
   el.innerHTML = html;
 }
 
+function renderRecentSent(items) {
+  const el = document.getElementById('recentSentList');
+  if (!el) return;
+  if (!items.length) {
+    el.innerHTML = '<div class="empty">还没有发出过消息（可在「放心试玩与记录」先体验一下）</div>';
+    return;
+  }
+  el.innerHTML = items.slice(0, 6).map(it => `
+    <div class="item-card" style="padding:12px 14px">
+      <div class="item-meta" style="margin-bottom:6px">
+        <strong style="color:var(--ink)">${esc(it.chat_title)}</strong>
+        <span>${fmtTime(it.sent_at)} · <span class="pill ${it.dry_run ? 'info' : 'ok'}">${it.dry_run ? '演练记录' : '已发到微信'}</span></span>
+      </div>
+      <div style="font-size:12.5px;color:var(--ink-secondary);line-height:1.5">${esc(it.reply_preview)}</div>
+    </div>`).join('');
+}
+
 function renderMutes(mutes) {
   const el = document.getElementById('muteList');
-  if (!mutes.length) { el.innerHTML = '<div class="empty">当前无静音或熔断会话</div>'; return; }
+  if (!mutes.length) {
+    el.innerHTML = '<div class="empty">目前没有处于避让状态的聊天</div>';
+    return;
+  }
   const now = Date.now() / 1000;
   el.innerHTML = mutes.map(m => {
     const rem = Math.max(0, Math.round(m.muted_until - now));
-    return `<div class="mute-item">
-      <div class="draft-meta">
-        <strong>${esc(m.chat_title)} <span style="color:var(--muted);font-weight:400">(${esc(m.chat_id)})</span></strong>
-        <span class="pill warn">剩余 ${rem}s</span>
+    const remStr = rem >= 60 ? `${Math.ceil(rem / 60)} 分钟` : `${rem} 秒`;
+    return `<div class="item-card">
+      <div class="item-meta">
+        <strong style="color:var(--ink)">${esc(m.chat_title)}</strong>
+        <span class="pill warn">还需避让 ${remStr}</span>
       </div>
-      <div style="font-size:12px;color:var(--muted);margin-bottom:8px">${esc(m.reason)}</div>
-      <button class="btn btn-sm" data-target="${esc(m.chat_id)}" onclick="clearMute(this.dataset.target)">手动解除静音</button>
+      <div style="font-size:12.5px;color:var(--muted);margin-bottom:10px">${esc(m.reason)}</div>
+      <button class="btn btn-sm" data-target="${esc(m.chat_id)}" onclick="clearMute(this.dataset.target)">立刻恢复 AI 辅助</button>
     </div>`;
   }).join('');
 }
 
-async function loadDrafts() {
+async function loadDrafts(force = false) {
+  const activeEl = document.activeElement;
+  if (!force && activeEl && activeEl.tagName === 'TEXTAREA' && activeEl.id && activeEl.id.startsWith('draft-text-')) {
+    draftEdits.set(activeEl.id, activeEl.value);
+    return;
+  }
   const { drafts } = await api('/api/drafts?status=pending&limit=30');
+  const sig = JSON.stringify(drafts.map(d => [d.id, d.updated_at, d.status, d.reason]));
+  if (!force && sig === lastDraftsSignature) {
+    return;
+  }
+  lastDraftsSignature = sig;
   const el = document.getElementById('draftList');
   if (!drafts.length) {
-    el.innerHTML = '<div class="empty">暂无待审批草稿（可在「沙盒演练」里一键测试，或配置白名单后等待真实来信）</div>';
+    draftEdits.clear();
+    el.innerHTML = '<div class="empty">太清爽了，当前没有待确认的草稿。<br/>你可以去「放心试玩与记录」点一下演练按钮，看看 AI 怎么帮你拟稿。</div>';
     return;
+  }
+  const liveIds = new Set(drafts.map(d => 'draft-text-' + d.id));
+  for (const k of Array.from(draftEdits.keys())) {
+    if (!liveIds.has(k)) draftEdits.delete(k);
   }
   el.innerHTML = drafts.map(d => {
     const dp = d.delay_plan || {};
-    return `<div class="draft-item">
-      <div class="draft-meta">
-        <span><strong>#${d.id} ${esc(d.chat_title)}</strong> ${d.is_group ? '<span class="pill info">群聊</span>' : ''}</span>
+    const tid = 'draft-text-' + d.id;
+    const val = draftEdits.has(tid) ? draftEdits.get(tid) : d.reply_text;
+    const waitTip = dp.effective_wait_sec != null
+      ? `拟人延迟：约停顿 ${dp.effective_wait_sec} 秒后发出（分 ${dp.segment_count ?? 1} 条）`
+      : '确认后将安全发送';
+    return `<div class="item-card">
+      <div class="item-meta">
+        <span><strong style="color:var(--ink);font-size:14.5px">${esc(d.chat_title)}</strong> ${d.is_group ? '<span class="pill info">群聊</span>' : ''}</span>
         <span>${fmtTime(d.created_at)} · <span class="pill warn">${esc(d.reason)}</span></span>
       </div>
-      <div class="incoming-box">${esc(d.incoming_text)}</div>
-      <textarea id="draft-text-${d.id}">${esc(d.reply_text)}</textarea>
-      <div style="font-size:11px;color:var(--muted);margin-top:6px">
-        拟人延迟规划：阅读 ${dp.read_sec ?? '-'}s + 思考 ${dp.think_sec ?? '-'}s + 打字 ${dp.type_sec ?? '-'}s − LLM ${dp.llm_elapsed_sec ?? 0}s ＝ <strong>${dp.effective_wait_sec ?? '-'}s</strong>（拆段：${dp.segment_count ?? 1}）
+      <div class="chat-bubble-label">对方发来</div>
+      <div class="chat-bubble-in">${esc(d.incoming_text)}</div>
+      <div class="chat-bubble-label">AI 帮你拟好的回复（可直接修改）</div>
+      <textarea id="${tid}" oninput="draftEdits.set('${tid}', this.value)">${esc(val)}</textarea>
+      <div class="delay-caption">
+        <span>${waitTip}</span>
       </div>
       <div class="row-actions">
-        <button class="btn btn-green btn-sm" onclick="approveDraft(${d.id}, false)">批准并按拟人延迟发送</button>
-        <button class="btn btn-primary btn-sm" onclick="approveDraft(${d.id}, true)">批准并立即发送</button>
-        <button class="btn btn-sm" onclick="rejectDraft(${d.id})">忽略</button>
+        <button class="btn btn-green btn-sm" onclick="approveDraft(${d.id}, false)">像真人一样延迟发</button>
+        <button class="btn btn-primary btn-sm" onclick="approveDraft(${d.id}, true)">马上发出去</button>
+        <button class="btn btn-sm" onclick="rejectDraft(${d.id})">先不回</button>
       </div>
     </div>`;
   }).join('');
@@ -614,15 +1546,19 @@ async function approveDraft(id, immediately) {
       method: 'POST',
       body: JSON.stringify({ reply_text: txt, send_immediately: immediately })
     });
-    showToast(`草稿 #${id} 已批准入队（任务 #${res.job_id}，${res.dry_run ? 'Dry-Run' : '真实桌面发送'}）`);
+    draftEdits.delete('draft-text-' + id);
+    lastDraftsSignature = '';
+    showToast(res.dry_run ? '已安排演练发送（不会发给真人）' : '已加入安全发送队列，马上为你发出');
     await refreshAll();
-  } catch (e) { showToast('批准失败：' + e.message); }
+  } catch (e) { showToast('发送失败：' + e.message); }
 }
 
 async function rejectDraft(id) {
   try {
     await api(`/api/drafts/${id}/reject`, { method: 'POST' });
-    showToast(`草稿 #${id} 已忽略`);
+    draftEdits.delete('draft-text-' + id);
+    lastDraftsSignature = '';
+    showToast('已忽略这条草稿');
     await refreshAll();
   } catch (e) { showToast(e.message); }
 }
@@ -663,6 +1599,7 @@ async function loadConfig() {
   document.getElementById('r_pp_rounds').value = r.pingpong_max_rounds;
   document.getElementById('r_fail_max').value = r.max_consecutive_send_failures;
   document.getElementById('r_sensitive').value = (r.sensitive_keywords || []).join(', ');
+  highlightPreset(r.global_daily_max);
 
   const m = c.llm;
   document.getElementById('m_provider').value = m.provider;
@@ -682,13 +1619,57 @@ async function loadConfig() {
   document.getElementById('s_clip').value = String(c.sender.restore_clipboard);
 }
 
+function highlightPreset(dailyMax) {
+  ['safe', 'balanced', 'fast'].forEach(k => {
+    const el = document.getElementById('preset-' + k);
+    if (el) el.classList.remove('selected');
+  });
+  if (dailyMax <= 45) document.getElementById('preset-safe')?.classList.add('selected');
+  else if (dailyMax <= 90) document.getElementById('preset-balanced')?.classList.add('selected');
+  else document.getElementById('preset-fast')?.classList.add('selected');
+}
+
+async function applyPacePreset(kind) {
+  const presets = {
+    safe: {
+      delay: { debounce_min_sec: 6, debounce_max_sec: 12, debounce_max_total_sec: 22, global_gap_min_sec: 12, global_gap_max_sec: 26 },
+      rate_limit: { per_chat_cooldown_sec: 30, per_chat_10min_max: 3, per_chat_daily_max: 12, global_1min_max: 1, global_1hour_max: 15, global_daily_max: 40, burst_rest_after_count: 6, burst_rest_min_sec: 180 }
+    },
+    balanced: {
+      delay: { debounce_min_sec: 4, debounce_max_sec: 9, debounce_max_total_sec: 18, global_gap_min_sec: 8, global_gap_max_sec: 20 },
+      rate_limit: { per_chat_cooldown_sec: 20, per_chat_10min_max: 4, per_chat_daily_max: 20, global_1min_max: 2, global_1hour_max: 25, global_daily_max: 80, burst_rest_after_count: 8, burst_rest_min_sec: 120 }
+    },
+    fast: {
+      delay: { debounce_min_sec: 3, debounce_max_sec: 6, debounce_max_total_sec: 14, global_gap_min_sec: 5, global_gap_max_sec: 12 },
+      rate_limit: { per_chat_cooldown_sec: 12, per_chat_10min_max: 6, per_chat_daily_max: 30, global_1min_max: 3, global_1hour_max: 40, global_daily_max: 120, burst_rest_after_count: 10, burst_rest_min_sec: 90 }
+    }
+  };
+  try {
+    await api('/api/config', { method: 'PUT', body: JSON.stringify(presets[kind]) });
+    await loadConfig();
+    await refreshStatus();
+    const names = { safe: '超稳保守档', balanced: '日常均衡档', fast: '高效辅助档' };
+    showToast('已一键切换为：' + names[kind]);
+  } catch (e) { showToast('切换失败：' + e.message); }
+}
+
+function applyPromptPreset(kind) {
+  const map = {
+    friend: '你是主人的个人微信智能助理，请用自然、简洁、真诚的中文口语回复对方，像熟人聊天一样，不要自称人工智能，不要使用冗长的序号列表或机械客服套话。涉及报价承诺、转账付款或重要决定时，委婉告知“我稍后确认一下再回复你”。',
+    service: '你是礼貌、专业、有耐心的业务咨询助理。请直接清晰地解答对方的问题，语言亲切自然，每次回复控制在两三句话以内。涉及最终价格、合同条款或付款转账时，请提示稍后由负责人亲自确认。',
+    brief: '请用极简、直截了当的中文口语回复，每条尽量不超过 40 字，不说废话，不列要点，像忙碌中的微信短回复。不确定的事直接说“我晚点看下回你”。'
+  };
+  document.getElementById('m_prompt').value = map[kind];
+  showToast('已填入风格模板，记得点击下方“保存全部连接设置”');
+}
+
 function renderWhitelistChips(wl) {
   const el = document.getElementById('wlChips');
   if (!wl.length) {
-    el.innerHTML = '<span style="font-size:12px;color:var(--muted)">当前白名单为空（安全保护：不会自动回复任何真实微信好友）</span>';
+    el.innerHTML = '<span style="font-size:12.5px;color:var(--muted)">目前白名单为空（非常安全：不会自动回复任何真实好友）</span>';
     return;
   }
-  el.innerHTML = wl.map(x => `<span class="chip">${esc(x)} <button data-target="${esc(x)}" onclick="removeWhitelist(this.dataset.target)">&times;</button></span>`).join('');
+  el.innerHTML = wl.map(x => `<span class="chip">${esc(x)} <button title="移出名单" data-target="${esc(x)}" onclick="removeWhitelist(this.dataset.target)">&times;</button></span>`).join('');
 }
 
 async function addWhitelistManual() {
@@ -697,7 +1678,7 @@ async function addWhitelistManual() {
   if (!val) return;
   await api('/api/whitelist/add', { method: 'POST', body: JSON.stringify({ target: val }) });
   inp.value = '';
-  showToast('已加入白名单：' + val);
+  showToast('已允许 AI 辅助回复：' + val);
   await loadConfig();
 }
 
@@ -717,14 +1698,17 @@ async function loadSessions() {
   const q = document.getElementById('sessionSearch').value.trim();
   const { sessions } = await api('/api/sessions?limit=25&query=' + encodeURIComponent(q));
   const el = document.getElementById('sessionList');
-  if (!sessions.length) { el.innerHTML = '<div class="empty">未拉取到微信会话（请检查监听器状态）</div>'; return; }
+  if (!sessions.length) {
+    el.innerHTML = '<div class="empty">暂时没有拉取到微信聊天列表（如果使用桌面红点模式，请先展开电脑微信主窗口）</div>';
+    return;
+  }
   el.innerHTML = sessions.map(s => `
-    <div class="session-item" style="display:flex;justify-content:space-between;align-items:center;gap:10px">
-      <div>
-        <strong style="font-size:13px">${esc(s.name)}</strong> ${s.is_group ? '<span class="pill info">群</span>' : ''}
-        <div style="font-size:11px;color:var(--muted)">${esc(s.chat_id)} · ${esc((s.last_message || '').slice(0, 42))}</div>
+    <div class="item-card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 14px">
+      <div style="min-width:0">
+        <strong style="font-size:13.5px;color:var(--ink)">${esc(s.name)}</strong> ${s.is_group ? '<span class="pill info">群聊</span>' : ''}
+        <div style="font-size:12px;color:var(--muted);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc((s.last_message || '暂无消息预览').slice(0, 48))}</div>
       </div>
-      <button class="btn btn-sm btn-primary" data-target="${esc(s.name)}" onclick="addWhitelistTarget(this.dataset.target)">+ 白名单</button>
+      <button class="btn btn-sm btn-primary" data-target="${esc(s.name)}" onclick="addWhitelistTarget(this.dataset.target)">允许回复</button>
     </div>`).join('');
 }
 
@@ -739,7 +1723,7 @@ async function saveFilterConfig() {
       }
     })
   });
-  showToast('黑名单与群聊触发词已热更新');
+  showToast('屏蔽名单与群触发词已保存');
 }
 
 async function saveTuningConfig() {
@@ -779,7 +1763,8 @@ async function saveTuningConfig() {
       }
     })
   });
-  showToast('延迟与频控参数已热更新并写入 config.yaml');
+  showToast('回复节奏与安全护栏已生效');
+  await loadConfig();
   await refreshStatus();
 }
 
@@ -813,14 +1798,14 @@ async function saveModelAndListener() {
       }
     })
   });
-  showToast('AI 模型与监听/发送配置已热更新');
+  showToast('AI 性格与连接设置已保存并生效');
   await loadConfig();
   await refreshStatus();
 }
 
 async function testLLM() {
   const el = document.getElementById('llmHealthBadge');
-  el.textContent = '正在测试接口连通性...';
+  el.textContent = '正在测试连接...';
   const r = await api('/api/health/llm', { method: 'POST' });
   el.textContent = (r.ok ? '✅ ' : '⚠️ ') + r.detail;
   showToast(r.detail);
@@ -828,31 +1813,31 @@ async function testLLM() {
 
 async function switchMode(mode) {
   await api('/api/control/mode', { method: 'POST', body: JSON.stringify({ mode }) });
-  showToast('运行模式已切换为：' + mode);
+  showToast('已切换为：' + (MODE_LABELS[mode] || mode));
   await refreshStatus();
 }
 
 async function togglePause() {
-  const pausedNow = document.getElementById('statusDot').classList.contains('paused');
+  const pausedNow = document.getElementById('statusBadge').classList.contains('paused');
   if (pausedNow) {
     await api('/api/control/resume', { method: 'POST' });
-    showToast('引擎已恢复运行');
+    showToast('已恢复运行');
   } else {
-    await api('/api/control/pause', { method: 'POST', body: JSON.stringify({ reason: '控制台手动一键急停' }) });
-    showToast('已触发一键急停，所有自动发送已暂停');
+    await api('/api/control/pause', { method: 'POST', body: JSON.stringify({ reason: '控制台手动暂停' }) });
+    showToast('已紧急暂停，所有自动发送已停止');
   }
   await refreshStatus();
 }
 
 async function clearOutbox() {
   const r = await api('/api/control/clear-queue', { method: 'POST' });
-  showToast(`已清空 ${r.cleared} 条待发队列任务`);
+  showToast(`已清空 ${r.cleared} 条排队消息`);
   await refreshStatus();
 }
 
 async function clearMute(chatId) {
   await api('/api/mutes/' + encodeURIComponent(chatId), { method: 'DELETE' });
-  showToast('已解除静音：' + chatId);
+  showToast('已恢复该会话的 AI 辅助');
   await refreshStatus();
 }
 
@@ -860,7 +1845,7 @@ async function simBurst() {
   const r = await api('/api/simulate/burst', { method: 'POST', body: JSON.stringify({}) });
   showToast(r.detail);
   openTab('workspace');
-  setTimeout(refreshAll, 500);
+  setTimeout(() => refreshAll().catch(() => {}), 500);
 }
 
 async function simSensitive() {
@@ -873,13 +1858,14 @@ async function simSensitive() {
       immediate_flush: true
     })
   });
-  showToast('已模拟敏感词来信，请查看草稿箱与审计日志');
-  await refreshAll();
+  showToast('已拦截敏感词并转入待审草稿箱');
+  openTab('workspace');
+  await refreshAll(true);
 }
 
 async function simHuman() {
   await api('/api/simulate/human-takeover', { method: 'POST', body: JSON.stringify({}) });
-  showToast('已模拟主人手动发消息，沙盒会话已自动静音');
+  showToast('已模拟你亲自插话，AI 已对该聊天自动避让');
   await refreshAll();
 }
 
@@ -892,7 +1878,8 @@ async function simCustom() {
     body: JSON.stringify({ chat_id: 'sim::' + title, chat_title: title, text: txt, custom_debounce_sec: 2.5 })
   });
   document.getElementById('simText').value = '';
-  showToast('模拟来信已进入防抖聚合池（2.5s 后触发）');
+  showToast('模拟来信已收到，2.5 秒后自动生成草稿');
+  openTab('workspace');
   await refreshAll();
 }
 
@@ -900,27 +1887,33 @@ async function loadLogs() {
   const cat = document.getElementById('logCat').value;
   const { logs } = await api('/api/logs?limit=80&category=' + encodeURIComponent(cat));
   const el = document.getElementById('logList');
-  if (!logs.length) { el.innerHTML = '<div class="empty">暂无审计日志</div>'; return; }
+  if (!logs.length) {
+    el.innerHTML = '<div class="empty">暂无运行记录</div>';
+    return;
+  }
   el.innerHTML = logs.map(l => `
     <div class="log-row">
       <span style="color:var(--muted)">${fmtTime(l.created_at)}</span>
-      <span class="lvl-${esc(l.level)}">[${esc(l.category)}]</span>
-      <span style="color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(l.chat_title || '-')}</span>
-      <span>${esc(l.message)}</span>
+      <span class="lvl-${esc(l.level)}">${esc(CAT_LABELS[l.category] || l.category)}</span>
+      <span style="color:var(--ink-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(l.chat_title || '-')}</span>
+      <span style="color:var(--ink)">${esc(l.message)}</span>
     </div>`).join('');
 }
 
 async function refreshAll(toast = false) {
   try {
-    await Promise.all([refreshStatus(), loadDrafts(), loadLogs()]);
-    if (toast) showToast('状态已刷新');
+    await Promise.all([refreshStatus(), loadDrafts(toast), loadLogs()]);
+    if (toast) showToast('页面状态已更新');
   } catch (e) { console.error(e); }
 }
 
 (async () => {
   await loadConfig();
-  await refreshAll();
-  setInterval(() => { refreshStatus(); loadDrafts(); }, 2500);
+  await refreshAll(true);
+  setInterval(() => {
+    refreshStatus().catch(() => {});
+    loadDrafts(false).catch(() => {});
+  }, 2500);
 })();
 </script>
 </body>

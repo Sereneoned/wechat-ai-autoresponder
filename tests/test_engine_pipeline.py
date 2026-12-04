@@ -263,3 +263,78 @@ def test_split_segment_echo_does_not_mute_and_no_hardcoded_username(tmp_path: Pa
     finally:
         eng.stop()
         eng.store.close()
+
+
+def test_double_approve_prevented_and_failed_draft_rolls_back(tmp_path: Path):
+    failing_sender = RecordingSender(should_fail=True)
+    eng, _ = _make_engine(tmp_path, mode="draft_approval", sender=failing_sender)
+    try:
+        r = eng.ingest_message(
+            IncomingMessage(
+                chat_id="wxid_alex",
+                chat_title="Alex",
+                sender="Alex",
+                text="请确认一下细节",
+                timestamp=time.time(),
+                source="local_db",
+            ),
+            immediate_flush=True,
+        )
+        draft_id = r["outcome"]["draft"]["id"]
+
+        # First approve succeeds and transitions status to approved
+        eng.approve_draft(draft_id, edited_reply="好的马上核对", send_immediately=True)
+
+        # Second rapid approve must be rejected to prevent duplicate sends
+        raised = False
+        try:
+            eng.approve_draft(draft_id, edited_reply="好的马上核对", send_immediately=True)
+        except ValueError:
+            raised = True
+        assert raised is True
+
+        # Wait for failing sender to run -> draft must roll back to pending with failure reason
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            cur = eng.store.get_draft(draft_id)
+            if cur and cur["status"] == "pending" and "上次发送失败" in cur["reason"]:
+                break
+            time.sleep(0.05)
+
+        rolled = eng.store.get_draft(draft_id)
+        assert rolled is not None
+        assert rolled["status"] == "pending"
+        assert "上次发送失败" in rolled["reason"]
+    finally:
+        eng.stop()
+        eng.store.close()
+
+
+def test_post_llm_takeover_blocks_queueing(tmp_path: Path):
+    eng, rec = _make_engine(tmp_path, mode="whitelist_auto")
+    try:
+        orig_generate = eng.llm.generate
+
+        def slow_generate(**kwargs):
+            # Owner manually sends message while LLM is thinking
+            eng.rate_limiter.trigger_human_takeover("wxid_alex", "Alex")
+            return orig_generate(**kwargs)
+
+        eng.llm.generate = slow_generate  # type: ignore[method-assign]
+        res = eng.ingest_message(
+            IncomingMessage(
+                chat_id="wxid_alex",
+                chat_title="Alex",
+                sender="Alex",
+                text="在吗，方案怎么跑？",
+                timestamp=time.time(),
+                source="local_db",
+            ),
+            immediate_flush=True,
+        )
+        assert res["outcome"]["status"] == "rate_limited"
+        assert res["outcome"]["rule"] == "chat_muted"
+        assert len(rec.calls) == 0
+    finally:
+        eng.stop()
+        eng.store.close()
