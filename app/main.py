@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import os
+import socket
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -66,15 +69,44 @@ def create_app(
 app = create_app()
 
 
+def _preflight_bind(host: str, port: int) -> None:
+    """Verify the target host:port can be bound before starting background engine threads."""
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        sock.bind((host, port))
+    except OSError as exc:
+        if exc.errno in (errno.EADDRINUSE, 48, 98, 10048):
+            sys.stderr.write(
+                f"[Error] 端口 {host}:{port} 已被其他程序占用，已取消启动（未写入监听日志）。\n"
+                f"        可修改 config.yaml 中的 server.port，或通过环境变量临时换端口："
+                f"WX_RESPONDER_PORT=18766\n"
+            )
+        elif exc.errno in (errno.EPERM, errno.EACCES, 1, 13):
+            sys.stderr.write(
+                f"[Error] 无权绑定端口 {host}:{port} ({exc})。若在受限沙盒/代理终端中运行，请在常规终端中启动。\n"
+            )
+        else:
+            sys.stderr.write(f"[Error] 无法绑定端口 {host}:{port}: {exc}\n")
+        raise SystemExit(1) from exc
+    finally:
+        sock.close()
+
+
 def main() -> None:
     cfg_file = Path(
         os.environ.get("WX_RESPONDER_CONFIG", str(PROJECT_ROOT / "config.yaml"))
     )
     cfg = load_config(cfg_file)
+    host = (os.environ.get("WX_RESPONDER_HOST") or cfg.server.host).strip()
+    port_raw = (os.environ.get("WX_RESPONDER_PORT") or "").strip()
+    port = int(port_raw) if port_raw.isdigit() else cfg.server.port
+    _preflight_bind(host, port)
     uvicorn.run(
         "app.main:app",
-        host=cfg.server.host,
-        port=cfg.server.port,
+        host=host,
+        port=port,
         reload=False,
         log_level="info",
     )

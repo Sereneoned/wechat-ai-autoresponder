@@ -990,8 +990,14 @@ class AutoResponderEngine:
             llm_model = llm_cfg.openai_compat.model
         elif llm_cfg.provider == "dify":
             llm_model = "dify-app"
-        else:
+        elif llm_cfg.provider == "mock_echo":
             llm_model = "mock-sandbox-v1"
+        else:
+            llm_model = (
+                getattr(self.llm, "model", None)
+                or getattr(getattr(self.llm, "cfg", None), "model", None)
+                or llm_cfg.provider
+            )
 
         return {
             "platform": sys.platform,

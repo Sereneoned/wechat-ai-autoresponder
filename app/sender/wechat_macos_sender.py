@@ -21,6 +21,7 @@ import psutil
 
 from app.config import SenderConfig
 from app.delay_engine import DelayEngine
+from app.listeners.macos_ax_listener import find_macos_wechat_processes
 from app.models import SendResult
 from app.sender.base import MessageSender
 
@@ -169,27 +170,30 @@ def _jxa_probe_and_header_script(proc_name: str) -> str:
     }}
     var elems = [];
     try {{ elems = w.entireContents(); }} catch (e) {{ elems = []; }}
-    var limit = Math.min(elems.length, 320);
+    var limit = Math.min(elems.length, 800);
     for (var i = 0; i < limit; i++) {{
       var el = elems[i];
       try {{
         var role = String(el.role() || "");
-        if (role !== "AXStaticText" && role !== "AXButton") continue;
+        if (role !== "AXStaticText" && role !== "AXButton" && role !== "AXHeading") continue;
         var ep = el.position();
         if (!ep || ep.length < 2) continue;
         if (ep[0] < midX || ep[1] < minY || ep[1] > maxY) continue;
         var txt = "";
         try {{ txt = String(el.value() || "").trim(); }} catch (e) {{}}
-        if (!txt) {{
+        if (!txt || txt === "missing value") {{
           try {{ txt = String(el.title() || "").trim(); }} catch (e) {{}}
         }}
-        if (!txt) {{
+        if (!txt || txt === "missing value") {{
           try {{ txt = String(el.name() || "").trim(); }} catch (e) {{}}
         }}
-        if (!txt) {{
+        if (!txt || txt === "missing value") {{
           try {{ txt = String(el.description() || "").trim(); }} catch (e) {{}}
         }}
-        if (txt && txt.length <= 120 && cands.indexOf(txt) === -1) {{
+        if (!txt || txt === "missing value") {{
+          try {{ txt = String(el.help() || "").trim(); }} catch (e) {{}}
+        }}
+        if (txt && txt !== "missing value" && txt.length <= 120 && cands.indexOf(txt) === -1) {{
           cands.push(txt);
         }}
       }} catch (e) {{}}
@@ -231,7 +235,7 @@ def _jxa_focus_input_script(proc_name: str) -> str:
     var lowerY = wy + wh * 0.52;
     var elems = [];
     try {{ elems = w.entireContents(); }} catch (e) {{ elems = []; }}
-    var limit = Math.min(elems.length, 360);
+    var limit = Math.min(elems.length, 800);
     var best = null;
     var bestY = -1;
     for (var i = 0; i < limit; i++) {{
@@ -289,22 +293,8 @@ class WeChatMacOSSender(MessageSender):
         return names
 
     def _find_running_processes(self) -> list[dict[str, Any]]:
-        wanted = {p.lower() for p in self._effective_process_names()}
-        matches: list[dict[str, Any]] = []
-        for proc in psutil.process_iter(["pid", "name", "exe"]):
-            try:
-                pname = (proc.info.get("name") or "").strip()
-                if pname.lower() in wanted:
-                    matches.append(
-                        {
-                            "pid": int(proc.info["pid"]),
-                            "name": pname,
-                            "exe": proc.info.get("exe") or "",
-                        }
-                    )
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
-                continue
-        return matches
+        procs, _err = find_macos_wechat_processes(self._effective_process_names())
+        return procs
 
     def _run_jxa_json(self, script: str, *, timeout: float = 8.0) -> dict[str, Any]:
         rc, out, err = _run_osascript(script, lang="JavaScript", timeout=timeout)
@@ -568,6 +558,11 @@ end tell
             "process": proc,
             "window_ready": ready,
             "minimized": bool(ax.get("minimized")),
+            "stages": {
+                "process_found": True,
+                "accessibility_granted": True,
+                "window_ready": ready,
+            },
             "detail": (
                 f"已检测到 macOS {proc['name']} (PID {proc['pid']})，主窗口可见且辅助功能发送通道就绪"
                 if ready

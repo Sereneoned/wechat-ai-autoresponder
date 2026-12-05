@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.engine import AutoResponderEngine
+from app.listeners.macos_ax_listener import diagnose_macos_ax_structure
 from app.llm.ollama_local import ollama_manager
 from app.models import IncomingMessage
 
@@ -296,3 +297,10 @@ def simulate_human_takeover(payload: SimulateHumanPayload, request: Request) -> 
 def get_logs(request: Request, limit: int = 80, category: str = "") -> dict[str, Any]:
     logs = _eng(request).store.list_logs(limit=max(1, min(limit, 300)), category=category)
     return {"logs": logs}
+
+
+@router.get("/diagnostics/macos-ax")
+def get_macos_ax_diagnostics(request: Request) -> dict[str, Any]:
+    """Privacy-safe macOS Accessibility tree diagnostic (roles, counts & geometry only; zero chat text)."""
+    eng = _eng(request)
+    return diagnose_macos_ax_structure(eng.config.sender.process_names)

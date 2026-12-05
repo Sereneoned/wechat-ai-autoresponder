@@ -368,3 +368,121 @@ def test_engine_routes_to_macos_adapters_on_darwin(tmp_path: Path):
             assert snap["platform_label"] == "macOS"
         finally:
             eng.store.close()
+
+
+def test_macos_ax_listener_zero_rows_reports_not_ok_with_stages():
+    listener = WeChatMacOSAXListener(ignore_history_on_start=True)
+    empty_scan = {"ok": True, "total_elements": 18, "role_counts": {"AXWindow": 1, "AXGroup": 17}, "items": []}
+
+    with (
+        mock.patch.object(listener, "_find_process_name", return_value="WeChat"),
+        mock.patch.object(listener, "_run_jxa_scan", return_value=empty_scan),
+    ):
+        listener.initialize()
+        h = listener.health()
+
+    assert h["ok"] is False
+    assert h["stages"]["process_found"] is True
+    assert h["stages"]["window_accessible"] is True
+    assert h["stages"]["ax_scan_ok"] is True
+    assert h["stages"]["rows_parsed"] == 0
+    assert h["stages"]["total_ax_elements"] == 18
+    assert "diagnose_macos_ax.py" in h["detail"]
+
+
+def test_macos_ax_listener_consolidated_row_and_nav_filter():
+    items = WeChatMacOSAXListener.parse_raw_session_items(
+        [
+            {"raw": "搜索", "parts": ["搜索"]},
+            {"raw": "聊天", "parts": ["聊天"]},
+            {"raw": "Alex  1条新消息  你好在吗", "parts": ["Alex  1条新消息  你好在吗"]},
+        ]
+    )
+    assert len(items) == 1
+    assert items[0]["name"] == "Alex"
+    assert items[0]["unread"] == 1
+    assert items[0]["last_message"] == "你好在吗"
+
+
+def test_macos_process_lookup_pgrep_fallback_on_sysctl_eperm():
+    from app.listeners import macos_ax_listener as mod
+
+    def fake_pgrep(cmd, **kwargs):
+        if cmd[-1] == "WeChat":
+            return mock.MagicMock(returncode=0, stdout="12345\n")
+        return mock.MagicMock(returncode=1, stdout="")
+
+    with (
+        mock.patch.object(mod.psutil, "process_iter", side_effect=PermissionError(1, "Operation not permitted (sysctl)")),
+        mock.patch.object(mod.subprocess, "run", side_effect=fake_pgrep),
+    ):
+        procs, err = mod.find_macos_wechat_processes(["WeChat"])
+
+    assert err == ""
+    assert procs == [{"pid": 12345, "name": "WeChat", "exe": ""}]
+
+
+def test_preflight_bind_fails_fast_on_occupied_port():
+    import socket
+    import pytest
+    from app.main import _preflight_bind
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(1)
+    busy_port = sock.getsockname()[1]
+    try:
+        with pytest.raises(SystemExit) as exc:
+            _preflight_bind("127.0.0.1", busy_port)
+        assert exc.value.code == 1
+    finally:
+        sock.close()
+
+
+def test_custom_provider_status_does_not_mislabel_as_mock(tmp_path: Path):
+    cfg = AppConfig(mode="draft_approval")
+    cfg.storage.db_path = str(tmp_path / "custom.db")
+    eng = AutoResponderEngine(
+        cfg,
+        tmp_path / "config.yaml",
+        llm_provider=MockEchoProvider(),
+        start_background_threads=False,
+    )
+    try:
+        # Simulate a fork adding a custom provider such as `xunyou_kb`
+        object.__setattr__(eng.config.llm, "provider", "xunyou_kb")
+        eng.llm.model = "qwen3.5:4b-kb"  # type: ignore[attr-defined]
+        with mock.patch.object(eng.real_sender, "probe", return_value={"ok": True}), \
+             mock.patch.object(eng.listener, "health", return_value={"ok": True}):
+            snap = eng.status_snapshot()
+        assert snap["llm_provider"] == "xunyou_kb"
+        assert snap["llm_model"] == "qwen3.5:4b-kb"
+    finally:
+        eng.store.close()
+
+
+def test_macos_ax_diagnostics_api_route(tmp_path: Path):
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+    from tests.test_engine_pipeline import NullListener, RecordingSender
+
+    cfg = AppConfig(mode="draft_approval")
+    cfg.storage.db_path = str(tmp_path / "diag.db")
+    rec = RecordingSender()
+    eng = AutoResponderEngine(
+        cfg,
+        tmp_path / "config.yaml",
+        listener=NullListener(),
+        llm_provider=MockEchoProvider(),
+        real_sender=rec,
+        dry_sender=rec,
+        start_background_threads=False,
+    )
+    try:
+        with TestClient(create_app(engine=eng)) as client:
+            r = client.get("/api/diagnostics/macos-ax")
+            assert r.status_code == 200
+            data = r.json()
+            assert "ok" in data
+    finally:
+        eng.store.close()
