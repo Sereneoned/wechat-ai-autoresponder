@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import itertools
 import sys
 import threading
@@ -10,7 +11,7 @@ from collections import defaultdict, deque
 from pathlib import Path
 from typing import Any
 
-from app.config import AppConfig, deep_merge_config, save_config
+from app.config import AppConfig, deep_merge_config, save_config, validate_server_security
 from app.delay_engine import DelayEngine
 from app.listeners.base import MessageListener
 from app.listeners.local_db_listener import LocalWeChatDBListener
@@ -94,6 +95,10 @@ class AutoResponderEngine:
         self._last_global_send_done = 0.0
         self._next_global_slot_at = 0.0
         self._currently_sending: dict[str, Any] | None = None
+        self._active_cancel_lock = threading.Lock()
+        self._active_cancel_event: threading.Event | None = None
+        self._active_cancel_chat_id: str = ""
+        self._active_cancel_reason: str = ""
 
         # Lifecycle & status probe TTL cache (avoids hammering desktop AX/UIA on every 2.5s UI poll)
         self._stop_event = threading.Event()
@@ -168,6 +173,7 @@ class AutoResponderEngine:
 
     def stop(self) -> None:
         self._stop_event.set()
+        self._signal_active_send_cancel("引擎正在停止")
         with self._lock:
             for t in list(self._timers.values()):
                 t.cancel()
@@ -180,6 +186,17 @@ class AutoResponderEngine:
             self._sender_thread.join(timeout=3.0)
         self.store.log("info", "system", "引擎已安全停止")
 
+    def _signal_active_send_cancel(self, reason: str, *, chat_id: str | None = None) -> bool:
+        """Signal the currently executing multi-segment send job to abort remaining segments."""
+        with self._active_cancel_lock:
+            if self._active_cancel_event is None:
+                return False
+            if chat_id is not None and self._active_cancel_chat_id != chat_id:
+                return False
+            self._active_cancel_reason = reason
+            self._active_cancel_event.set()
+            return True
+
     # ---- Hot Config Updates & Emergency Controls ----
 
     def update_config(self, patch: dict[str, Any]) -> AppConfig:
@@ -187,6 +204,7 @@ class AutoResponderEngine:
             old_listener_mode = self.config.listener.mode
             old_plugin_dir = self.config.listener.readonly_plugin_dir
             new_cfg = deep_merge_config(self.config, patch)
+            validate_server_security(new_cfg.server.host, new_cfg.server.auth_token)
             self.config = new_cfg
             save_config(self.config_path, new_cfg)
 
@@ -215,15 +233,18 @@ class AutoResponderEngine:
         with self._lock:
             self.config.paused = paused
             save_config(self.config_path, self.config)
-            if not paused:
+            if paused:
+                self._signal_active_send_cancel(f"系统已紧急暂停（{reason or '手动暂停'}）")
+            else:
                 self.rate_limiter.reset_failures()
             self._invalidate_probe_cache()
-            msg = f"系统已{'紧急暂停（熔断只读）' if paused else '恢复运行'}"
+            msg = f"系统已{'紧急暂停（熔断只读，已停止后续发送）' if paused else '恢复运行'}"
             if reason:
                 msg += f"：{reason}"
             self.store.log("warning" if paused else "info", "control", msg)
 
     def clear_outbox(self) -> int:
+        self._signal_active_send_cancel("待发队列已被手动清空")
         with self._outbox_cond:
             dropped = list(self._outbox)
             self._outbox.clear()
@@ -242,7 +263,102 @@ class AutoResponderEngine:
             self.store.log("warning", "queue", f"已清空 {n} 条待发队列任务{extra}")
         return n
 
-    # ---- Admission Filters ----
+    # ---- Admission Filters & Identity Disambiguation ----
+
+    @staticmethod
+    def _norm_identity(text: str) -> str:
+        return "".join((text or "").strip().lower().split())
+
+    def _find_duplicate_title_ids(self, chat_id: str, chat_title: str) -> list[str]:
+        """Return all distinct session chat_ids sharing normalized chat_title (including incoming chat_id)."""
+        want = self._norm_identity(chat_title)
+        if not want:
+            return []
+        try:
+            sessions = self.listener.list_sessions(limit=200) or []
+        except Exception:
+            sessions = []
+
+        matched_ids: list[str] = []
+        seen: set[str] = set()
+        for s in sessions:
+            sname = self._norm_identity(str(s.get("name") or ""))
+            if sname == want:
+                sid = str(s.get("chat_id") or "").strip()
+                key = sid.lower() if sid else f"row::{len(matched_ids)}"
+                if key not in seen:
+                    seen.add(key)
+                    matched_ids.append(sid or chat_title)
+        cid_clean = (chat_id or "").strip()
+        if cid_clean and cid_clean.lower() not in seen:
+            matched_ids.append(cid_clean)
+        return matched_ids
+
+    def _check_title_ambiguity(self, chat_id: str, chat_title: str) -> tuple[bool, list[str]]:
+        """Detect whether chat_title maps to >=2 distinct sessions (Fail-Closed anti-misdelivery check)."""
+        matched = self._find_duplicate_title_ids(chat_id, chat_title)
+        return len(matched) > 1, matched
+
+    def migrate_whitelist_names_to_ids(self) -> dict[str, Any]:
+        """Explicitly migrate unambiguous legacy name entries to stable chat_ids in local_db mode."""
+        if self.listener.name != "local_db":
+            return {
+                "ok": False,
+                "detail": "当前非 local_db 模式，纯桌面扫描无稳定 wxid/chatroom ID，请为联系人设置唯一备注名",
+                "migrated": [],
+                "ambiguous": [],
+                "unmatched": [],
+            }
+        sessions = self.listener.list_sessions(limit=200) or []
+        by_name: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        known_ids: set[str] = set()
+        for s in sessions:
+            cid = str(s.get("chat_id") or "").strip()
+            name = str(s.get("name") or "").strip()
+            if cid:
+                known_ids.add(cid.lower())
+            if name:
+                by_name[self._norm_identity(name)].append(s)
+
+        new_wl: list[str] = []
+        migrated: list[dict[str, str]] = []
+        ambiguous: list[dict[str, Any]] = []
+        unmatched: list[str] = []
+
+        for entry in self.config.listener.whitelist:
+            raw = entry.strip()
+            if not raw:
+                continue
+            if raw.lower() in known_ids or raw.startswith(("wxid_", "gh_", "sim::")) or raw.endswith("@chatroom"):
+                if raw not in new_wl:
+                    new_wl.append(raw)
+                continue
+            matches = by_name.get(self._norm_identity(raw), [])
+            distinct = list({str(m.get("chat_id") or "").strip(): m for m in matches if m.get("chat_id")}.values())
+            if len(distinct) == 1:
+                cid = str(distinct[0]["chat_id"]).strip()
+                if cid not in new_wl:
+                    new_wl.append(cid)
+                migrated.append({"from": raw, "to": cid, "name": str(distinct[0].get("name") or raw)})
+            elif len(distinct) > 1:
+                # Keep untouched and warn user — NEVER guess among duplicate names!
+                if raw not in new_wl:
+                    new_wl.append(raw)
+                ambiguous.append({"entry": raw, "candidate_ids": [str(m["chat_id"]) for m in distinct]})
+            else:
+                if raw not in new_wl:
+                    new_wl.append(raw)
+                unmatched.append(raw)
+
+        if migrated:
+            self.update_config({"listener": {"whitelist": new_wl}})
+        return {
+            "ok": True,
+            "whitelist": new_wl,
+            "migrated": migrated,
+            "ambiguous": ambiguous,
+            "unmatched": unmatched,
+        }
 
     def _is_blacklisted(self, chat_id: str, chat_title: str) -> bool:
         bl = {x.strip().lower() for x in self.config.listener.blacklist if x.strip()}
@@ -256,7 +372,24 @@ class AutoResponderEngine:
             return False
         cid = chat_id.strip().lower()
         ctitle = chat_title.strip().lower()
-        return any(w == cid or w == ctitle for w in wl)
+        # 1. Exact stable chat_id binding always takes priority and isolates same-name contacts
+        if cid in wl:
+            return True
+        # 2. Legacy name match: Fail-Closed whenever >=2 distinct sessions share this display name!
+        if ctitle in wl:
+            ambiguous, matched = self._check_title_ambiguity(chat_id, chat_title)
+            if ambiguous:
+                self.store.log(
+                    "warning",
+                    "filter",
+                    f"白名单名称「{chat_title}」存在同名会话歧义（涉及 {len(matched)} 个会话），为防越权/串台已拒绝放行，请改用唯一备注或按 chat_id 绑定",
+                    chat_id=chat_id,
+                    chat_title=chat_title,
+                    meta={"matched_ids": matched[:5]},
+                )
+                return False
+            return True
+        return False
 
     def _matches_group_trigger(self, text: str) -> bool:
         triggers = [k.strip().lower() for k in self.config.listener.group_trigger_keywords if k.strip()]
@@ -297,9 +430,11 @@ class AutoResponderEngine:
 
         # 1. Human takeover detection: owner manually sent a message in this chat!
         if msg.is_self:
-            if self.store.is_recent_bot_message(msg.chat_id, msg.text):
+            # Strict single-use / local_id bot echo check: if owner manually sends the same text after bot's echo, takeover STILL fires!
+            if self.store.consume_bot_echo(msg.chat_id, msg.text, local_id=msg.local_id):
                 return {"accepted": False, "reason": "识别为机器人刚发出的回显消息"}
             until = self.rate_limiter.trigger_human_takeover(msg.chat_id, msg.chat_title)
+            self._signal_active_send_cancel("检测到主人亲自发消息（人工接管）", chat_id=msg.chat_id)
             with self._lock:
                 if msg.chat_id in self._timers:
                     self._timers.pop(msg.chat_id).cancel()
@@ -606,8 +741,32 @@ class AutoResponderEngine:
             )
             return {"status": "draft_created", "draft": draft}
 
-        # Auto-enqueue into serialized outbox
+        # Auto-enqueue into serialized outbox (Fail-Closed if real send target title is ambiguous!)
         use_dry = (self.config.mode == "dry_run") or (source == "simulator")
+        if not use_dry:
+            ambiguous, matched = self._check_title_ambiguity(chat_id, chat_title)
+            if ambiguous:
+                draft = self.store.create_draft(
+                    chat_id=chat_id,
+                    chat_title=chat_title,
+                    is_group=is_group,
+                    incoming_text=merged_text,
+                    reply_text=llm_res.text,
+                    reason=(
+                        f"检测到微信中存在 {len(matched)} 个同名会话「{chat_title}」，"
+                        "按名称搜索存在串台风险，已拦截自动发送（请为对方设置唯一备注名）"
+                    ),
+                    delay_plan=delay_plan.to_dict(),
+                )
+                self.store.log(
+                    "warning",
+                    "sender",
+                    f"拦截同名会话自动入队「{chat_title}」（匹配 {len(matched)} 个会话），已转为草稿 #{draft['id']}",
+                    chat_id=chat_id,
+                    chat_title=chat_title,
+                    meta={"matched_ids": matched[:5]},
+                )
+                return {"status": "draft_created", "draft": draft}
         job = self._enqueue_job(
             chat_id=chat_id,
             chat_title=chat_title,
@@ -684,6 +843,10 @@ class AutoResponderEngine:
             draft = self.store.get_draft(draft_id)
             if not draft:
                 raise KeyError(f"草稿 #{draft_id} 不存在")
+            if draft["status"] == "unknown":
+                raise ValueError(
+                    f"草稿 #{draft_id} 上次发送结果未确认（unknown），请先到微信窗口核对后再执行人工确认或重新打开"
+                )
             if draft["status"] != "pending":
                 raise ValueError(f"草稿 #{draft_id} 当前状态为 {draft['status']}，不可重复批准")
 
@@ -691,15 +854,34 @@ class AutoResponderEngine:
             if not final_reply:
                 raise ValueError("回复内容不能为空")
 
+            use_dry = (
+                dry_run_override
+                if dry_run_override is not None
+                else (self.config.mode == "dry_run" or str(draft["chat_id"]).startswith("sim::"))
+            )
+            if not use_dry:
+                ambiguous, matched = self._check_title_ambiguity(draft["chat_id"], draft["chat_title"])
+                if ambiguous:
+                    raise ValueError(
+                        f"微信中存在 {len(matched)} 个同名会话「{draft['chat_title']}」，"
+                        "为防止按名称搜索串台已禁止发送；请先为目标联系人设置唯一备注名"
+                    )
+
             updated = self.store.update_draft(draft_id, status="approved", reply_text=final_reply)
 
-        segments, seg_gaps = self.delay_engine.split_reply(final_reply)
+        # If this draft carries partial remaining segments from a prior partial send, preserve them cleanly unless edited
+        send_prog = (draft.get("delay_plan") or {}).get("send_progress") or {}
+        if edited_reply is None and isinstance(send_prog.get("remaining_segments"), list) and send_prog["remaining_segments"]:
+            segments = [str(s).strip() for s in send_prog["remaining_segments"] if str(s).strip()]
+            seg_gaps = [
+                self.delay_engine.rng.uniform(
+                    self.config.delay.split_gap_min_sec, self.config.delay.split_gap_max_sec
+                )
+                for _ in range(max(0, len(segments) - 1))
+            ]
+        else:
+            segments, seg_gaps = self.delay_engine.split_reply(final_reply)
         wait_sec = 0.5 if send_immediately else float(draft["delay_plan"].get("effective_wait_sec", 2.0))
-        use_dry = (
-            dry_run_override
-            if dry_run_override is not None
-            else (self.config.mode == "dry_run" or str(draft["chat_id"]).startswith("sim::"))
-        )
         job = self._enqueue_job(
             chat_id=draft["chat_id"],
             chat_title=draft["chat_title"],
@@ -721,13 +903,47 @@ class AutoResponderEngine:
             draft = self.store.get_draft(draft_id)
             if not draft:
                 raise KeyError(f"草稿 #{draft_id} 不存在")
-            if draft["status"] != "pending":
-                raise ValueError(f"草稿 #{draft_id} 当前状态为 {draft['status']}，仅待审草稿可忽略/拒绝")
+            if draft["status"] not in ("pending", "unknown"):
+                raise ValueError(f"草稿 #{draft_id} 当前状态为 {draft['status']}，仅待审/待核对草稿可忽略/拒绝")
             updated = self.store.update_draft(draft_id, status="rejected")
         self.store.log(
             "info",
             "draft",
             f"已忽略/拒绝草稿 #{draft_id}",
+            chat_id=draft["chat_id"],
+            chat_title=draft["chat_title"],
+        )
+        return updated  # type: ignore[return-value]
+
+    def resolve_unknown_draft(self, draft_id: int, action: str) -> dict[str, Any]:
+        """Manually resolve an 'unknown' delivery-status draft after user checks WeChat."""
+        with self._lock:
+            draft = self.store.get_draft(draft_id)
+            if not draft:
+                raise KeyError(f"草稿 #{draft_id} 不存在")
+            if draft["status"] != "unknown":
+                raise ValueError(f"草稿 #{draft_id} 当前状态为 {draft['status']}，非待核对(unknown)状态")
+            if action == "mark_sent":
+                updated = self.store.update_draft(
+                    draft_id, status="sent", reason="用户已在微信核对确认已发出"
+                )
+                self.store.append_turn(draft["chat_id"], "assistant", draft["reply_text"], sender="我")
+            elif action == "reopen_pending":
+                self.store.clear_unconsumed_bot_echo(draft["chat_id"], draft["reply_text"])
+                updated = self.store.update_draft(
+                    draft_id, status="pending", reason="用户核对确认未发出，已重新放回待审箱"
+                )
+            elif action == "reject":
+                self.store.clear_unconsumed_bot_echo(draft["chat_id"], draft["reply_text"])
+                updated = self.store.update_draft(
+                    draft_id, status="rejected", reason="用户核对后取消该草稿"
+                )
+            else:
+                raise ValueError(f"不支持的核对操作: {action}")
+        self.store.log(
+            "info",
+            "draft",
+            f"已人工核对处理未知状态草稿 #{draft_id} -> {action}",
             chat_id=draft["chat_id"],
             chat_title=draft["chat_title"],
         )
@@ -770,6 +986,26 @@ class AutoResponderEngine:
 
             self._execute_job(job)
 
+    def _invoke_sender(
+        self,
+        sender: MessageSender,
+        chat_title: str,
+        segments: list[str],
+        segment_gaps_sec: list[float],
+        should_continue: Any,
+    ) -> Any:
+        """Call sender.send(), passing should_continue when supported by the sender implementation."""
+        try:
+            sig = inspect.signature(sender.send)
+            supports_cb = "should_continue" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+        except Exception:
+            supports_cb = False
+        if supports_cb:
+            return sender.send(chat_title, segments, segment_gaps_sec, should_continue=should_continue)
+        return sender.send(chat_title, segments, segment_gaps_sec)
+
     def _execute_job(self, job: SendJob) -> None:
         # Emergency pause MUST unconditionally stop ALL sends (including already-approved drafts waiting in outbox)
         if self.config.paused:
@@ -787,6 +1023,29 @@ class AutoResponderEngine:
                 chat_title=job.chat_title,
             )
             return
+
+        # Pre-send same-name session ambiguity check (Fail-Closed: never search/send to ambiguous duplicate title!)
+        if not job.dry_run:
+            ambiguous, matched = self._check_title_ambiguity(job.chat_id, job.chat_title)
+            if ambiguous:
+                if job.draft_id is not None:
+                    self.store.update_draft(
+                        job.draft_id,
+                        status="pending",
+                        reason=(
+                            f"发送前检测到微信存在 {len(matched)} 个同名会话「{job.chat_title}」，"
+                            "为防串台已中止发送（请设置唯一备注名）"
+                        ),
+                    )
+                self.store.log(
+                    "warning",
+                    "sender",
+                    f"发送前拦截同名会话歧义任务 #{job.job_id}「{job.chat_title}」（匹配 {len(matched)} 个会话）",
+                    chat_id=job.chat_id,
+                    chat_title=job.chat_title,
+                    meta={"matched_ids": matched[:5]},
+                )
+                return
 
         # Secondary check right before desktop interaction (guards against mid-wait human takeover!)
         if job.bypass_rate_limit:
@@ -827,61 +1086,158 @@ class AutoResponderEngine:
                 )
                 return
 
-        # Pre-register bot echo hashes BEFORE desktop send starts to close the multi-segment polling race window!
+        # Pre-register single-use bot echo tokens BEFORE desktop send starts (one token per outgoing segment)
         preregistered_echo: list[tuple[int, str]] = []
         if not job.dry_run:
             preregistered_echo = self.store.preregister_bot_echo(
                 job.chat_id, job.reply_text, segments=job.segments
             )
 
+        cancel_event = threading.Event()
+        with self._active_cancel_lock:
+            self._active_cancel_event = cancel_event
+            self._active_cancel_chat_id = job.chat_id
+            self._active_cancel_reason = ""
+
+        def _should_continue() -> tuple[bool, str]:
+            if self._stop_event.is_set():
+                return False, "引擎正在停止"
+            if self.config.paused:
+                return False, "系统已紧急暂停"
+            if cancel_event.is_set():
+                with self._active_cancel_lock:
+                    return False, self._active_cancel_reason or "任务已被取消"
+            mute_now = self.store.get_active_mute(job.chat_id)
+            if mute_now and float(mute_now.get("updated_at") or 0.0) > job.created_at:
+                return False, f"检测到人工接管/会话静音（{mute_now['reason']}）"
+            return True, ""
+
+        send_started_at = time.time()
         self._currently_sending = {
             "job_id": job.job_id,
             "chat_id": job.chat_id,
             "chat_title": job.chat_title,
             "dry_run": job.dry_run,
-            "started_at": time.time(),
+            "started_at": send_started_at,
         }
         try:
             sender = self.dry_sender if job.dry_run else self.real_sender
-            res = sender.send(job.chat_title, job.segments, job.segment_gaps_sec)
+            res = self._invoke_sender(
+                sender, job.chat_title, job.segments, job.segment_gaps_sec, _should_continue
+            )
         finally:
             self._currently_sending = None
+            with self._active_cancel_lock:
+                self._active_cancel_event = None
+                self._active_cancel_chat_id = ""
+                self._active_cancel_reason = ""
 
-        # Reconcile pre-registered echo hashes based on exact send outcome (preserving hashes for partially sent segments!)
+        effective_dry_run = bool(job.dry_run or res.dry_run)
+
+        if res.clipboard_warning:
+            self.store.log(
+                "warning",
+                "sender",
+                f"任务 #{job.job_id} 剪贴板提醒：{res.clipboard_warning}",
+                chat_id=job.chat_id,
+                chat_title=job.chat_title,
+            )
+
+        # Post-send DB landing confirmation in local_db mode (binds exact local_id & detects unconfirmed sends -> unknown!)
+        db_verified_missing = False
+        if not effective_dry_run and res.segments_sent > 0:
+            confirmed_segs = job.segments[: res.segments_sent]
+            verify = self.listener.confirm_outgoing_messages(
+                job.chat_id, confirmed_segs, after_ts=send_started_at
+            )
+            if verify is not None and verify.get("supported"):
+                matched_pairs = verify.get("matched_local_ids") or []
+                used_prereg_idx: set[int] = set()
+                for seg_text, matched_lid in matched_pairs:
+                    if matched_lid > 0:
+                        seg_h = text_fingerprint(job.chat_id, seg_text)
+                        target_rid: int | None = None
+                        for p_idx, (rid, eh) in enumerate(preregistered_echo):
+                            if p_idx not in used_prereg_idx and eh == seg_h:
+                                target_rid = rid
+                                used_prereg_idx.add(p_idx)
+                                break
+                        self.store.bind_bot_echo_local_id(
+                            job.chat_id, seg_text, matched_lid, row_id=target_rid
+                        )
+                confirmed_cnt = int(verify.get("confirmed_count") or 0)
+                if confirmed_cnt < res.segments_sent:
+                    db_verified_missing = True
+                    res.ok = False
+                    res.status = "unknown"
+                    res.segments_sent = confirmed_cnt
+                    res.detail = (
+                        f"桌面按键已执行，但本地微信库仅确认 {confirmed_cnt}/{len(confirmed_segs)} 段消息落地，"
+                        "已标记为待人工核对（禁止自动重发）"
+                    )
+
+        # Reconcile pre-registered echo tokens based on exact send outcome
         if preregistered_echo:
             if res.ok:
                 self.store.refresh_bot_echo_ids([rid for rid, _ in preregistered_echo])
+            elif res.status == "unknown":
+                # If DB readback confirmed missing segments, drop unconfirmed tokens immediately (prefer safe human takeover);
+                # otherwise keep only potentially-sent segments with a short 30s TTL
+                keep_upto = res.segments_sent if db_verified_missing else min(len(preregistered_echo), res.segments_sent + 1)
+                keep_ids = [rid for rid, _ in preregistered_echo[:keep_upto]]
+                remove_ids = [rid for rid, _ in preregistered_echo[keep_upto:]]
+                if remove_ids:
+                    self.store.remove_bot_echo_ids(remove_ids)
+                if keep_ids:
+                    self.store.refresh_bot_echo_ids(keep_ids, ttl_sec=30.0)
             elif res.segments_sent <= 0:
                 self.store.remove_bot_echo_ids([rid for rid, _ in preregistered_echo])
                 preregistered_echo = []
             else:
-                sent_hashes = {
-                    text_fingerprint(job.chat_id, seg)
-                    for seg in job.segments[: res.segments_sent]
-                    if seg and seg.strip()
-                }
-                remove_ids = [rid for rid, eh in preregistered_echo if eh not in sent_hashes]
-                keep_ids = [rid for rid, eh in preregistered_echo if eh in sent_hashes]
+                keep_ids = [rid for rid, _ in preregistered_echo[: res.segments_sent]]
+                remove_ids = [rid for rid, _ in preregistered_echo[res.segments_sent :]]
                 if remove_ids:
                     self.store.remove_bot_echo_ids(remove_ids)
                 if keep_ids:
                     self.store.refresh_bot_echo_ids(keep_ids)
 
-        effective_dry_run = bool(job.dry_run or res.dry_run)
         if not effective_dry_run:
             self._invalidate_probe_cache()
 
-        outcome = self.rate_limiter.record_send_outcome(
-            job.chat_id,
-            job.chat_title,
-            job.reply_text,
-            ok=res.ok,
-            dry_run=effective_dry_run,
-            segments=job.segments,
-            record_echo=not bool(preregistered_echo),
-        )
+        sent_segments = job.segments[: res.segments_sent] if res.segments_sent > 0 else []
+        remaining_segments = job.segments[res.segments_sent :] if res.segments_sent < len(job.segments) else []
+        partial_sent = (not res.ok) and (0 < res.segments_sent < len(job.segments))
 
-        if res.ok:
+        # For partial sends, record the confirmed sent segments into sent_events & history so quotas/context stay accurate!
+        if partial_sent:
+            self.store.record_sent(
+                job.chat_id,
+                job.chat_title,
+                "\n".join(sent_segments),
+                dry_run=effective_dry_run,
+                segments=sent_segments,
+                record_echo=not bool(preregistered_echo),
+            )
+            self.store.append_turn(job.chat_id, "assistant", "\n".join(sent_segments), sender="我")
+
+        # Only record confirmed outcomes into rate_limiter; 'unknown' does NOT falsely consume live confirmed quota
+        if res.status == "unknown":
+            outcome = {"tripped_pause": False, "consecutive_failures": 0, "burst_rest_sec": 0.0}
+        elif res.cancelled:
+            # Explicit user pause / human takeover cancellation is NOT a desktop malfunction -> don't trip failure breaker
+            outcome = {"tripped_pause": False, "consecutive_failures": 0, "burst_rest_sec": 0.0}
+        else:
+            outcome = self.rate_limiter.record_send_outcome(
+                job.chat_id,
+                job.chat_title,
+                job.reply_text,
+                ok=res.ok,
+                dry_run=effective_dry_run,
+                segments=job.segments,
+                record_echo=not bool(preregistered_echo),
+            )
+
+        if res.ok and res.status == "sent":
             if job.draft_id is not None:
                 self.store.update_draft(job.draft_id, status="sent")
             self.store.append_turn(job.chat_id, "assistant", job.reply_text, sender="我")
@@ -899,23 +1255,77 @@ class AutoResponderEngine:
                 f"任务 #{job.job_id} 发送成功：{res.detail}{extra}",
                 chat_id=job.chat_id,
                 chat_title=job.chat_title,
-                meta={"verified_title": res.verified_title, "dry_run": effective_dry_run},
+                meta={"verified_title": res.verified_title, "dry_run": effective_dry_run, "status": res.status},
+            )
+        elif res.status == "unknown":
+            if job.draft_id is not None:
+                cur_draft = self.store.get_draft(job.draft_id)
+                dp = dict((cur_draft or {}).get("delay_plan") or job.delay_plan or {})
+                dp["send_progress"] = {
+                    "total_segments": len(job.segments),
+                    "segments_sent": res.segments_sent,
+                    "sent_segments": sent_segments,
+                    "remaining_segments": remaining_segments,
+                    "status": "unknown",
+                    "segment_results": res.segment_results,
+                }
+                self.store.update_draft(
+                    job.draft_id,
+                    status="unknown",
+                    reply_text="\n".join(remaining_segments) if partial_sent else job.reply_text,
+                    reason=f"发送结果未确认（{res.detail[:80]}），请先到微信窗口核对，切勿盲目重发",
+                    delay_plan=dp,
+                )
+            self.store.log(
+                "warning",
+                "sender",
+                f"任务 #{job.job_id} 发送结果不确定 (unknown)：{res.detail}",
+                chat_id=job.chat_id,
+                chat_title=job.chat_title,
+                meta={"segments_sent": res.segments_sent, "status": "unknown"},
             )
         else:
             if job.draft_id is not None:
-                self.store.update_draft(
-                    job.draft_id,
-                    status="pending",
-                    reason=f"上次发送失败（{res.detail[:60]}），已退回待审可重试",
-                )
+                cur_draft = self.store.get_draft(job.draft_id)
+                dp = dict((cur_draft or {}).get("delay_plan") or job.delay_plan or {})
+                if partial_sent:
+                    dp["send_progress"] = {
+                        "total_segments": len(job.segments),
+                        "segments_sent": res.segments_sent,
+                        "sent_segments": sent_segments,
+                        "remaining_segments": remaining_segments,
+                        "status": "partial_failed",
+                        "segment_results": res.segment_results,
+                    }
+                    self.store.update_draft(
+                        job.draft_id,
+                        status="pending",
+                        reply_text="\n".join(remaining_segments),
+                        reason=(
+                            f"第 1–{res.segments_sent} 段已发出，剩余 {len(remaining_segments)} 段未发送"
+                            f"（{res.detail[:60]}）；再次批准将仅发送剩余段落"
+                        ),
+                        delay_plan=dp,
+                    )
+                else:
+                    self.store.update_draft(
+                        job.draft_id,
+                        status="pending",
+                        reason=f"上次发送失败（{res.detail[:60]}），已退回待审可重试",
+                    )
             self.store.log(
-                "error",
+                "warning" if res.cancelled else "error",
                 "sender",
-                f"任务 #{job.job_id} 发送失败（连败 {outcome['consecutive_failures']} 次）：{res.detail}",
+                (
+                    f"任务 #{job.job_id} 已中止（已发出 {res.segments_sent}/{len(job.segments)} 段）：{res.detail}"
+                    if res.cancelled
+                    else f"任务 #{job.job_id} 发送失败（连败 {outcome['consecutive_failures']} 次）：{res.detail}"
+                ),
                 chat_id=job.chat_id,
                 chat_title=job.chat_title,
+                meta={"segments_sent": res.segments_sent, "cancelled": res.cancelled, "status": res.status},
             )
-            if outcome["tripped_pause"] and not job.dry_run:
+            if outcome["tripped_pause"] and not effective_dry_run:
                 self.set_paused(
                     True,
                     reason=f"桌面发送连续失败 {outcome['consecutive_failures']} 次，防串台熔断已自动暂停",
@@ -1015,6 +1425,7 @@ class AutoResponderEngine:
             "outbox": queued,
             "currently_sending": self._currently_sending,
             "pending_drafts_count": len(self.store.list_drafts(status="pending", limit=200)),
+            "unknown_drafts_count": len(self.store.list_drafts(status="unknown", limit=200)),
             "recent_sent": self.store.recent_sent_events(limit=15),
         }
 

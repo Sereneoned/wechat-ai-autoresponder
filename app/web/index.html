@@ -1093,6 +1093,7 @@
           <strong style="font-size:14px">从最近的微信聊天里直接选</strong>
           <div style="display:flex;gap:8px;align-items:center">
             <input id="sessionSearch" type="text" placeholder="搜好友名字..." style="width:170px;padding:7px 11px" />
+            <button class="btn btn-sm" onclick="migrateWhitelistIds()" title="将旧版按名字保存的白名单安全转换为稳定 chat_id">迁移为稳定 ID</button>
             <button class="btn btn-sm" onclick="loadSessions()">刷新列表</button>
           </div>
         </div>
@@ -1358,6 +1359,9 @@
             <option value="true">开启（不覆盖你复制过的内容）</option>
             <option value="false">关闭</option>
           </select>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:6px;line-height:1.5">
+            说明：自动发送会短暂占用系统剪贴板。开启后将尽量备份多格式剪贴板，并在发送期间检测到你手动复制了新内容时自动跳过还原、绝不覆盖新内容（仍建议在专用桌面环境运行）。
+          </div>
         </div>
 
         <details class="advanced-box">
@@ -1558,11 +1562,25 @@ function showToast(msg) {
   window._toastTimer = setTimeout(() => t.classList.remove('show'), 3200);
 }
 
+let authPromptOpen = false;
 async function api(url, opts = {}) {
-  const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json' },
-    ...opts,
-  });
+  const token = (sessionStorage.getItem('wx_console_token') || '').trim();
+  const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
+  if (token) headers['X-Auth-Token'] = token;
+  let res = await fetch(url, { ...opts, headers });
+  if (res.status === 401 && !authPromptOpen) {
+    authPromptOpen = true;
+    try {
+      const entered = window.prompt('控制台已启用访问认证，请输入 server.auth_token / WX_RESPONDER_AUTH_TOKEN：');
+      if (entered && entered.trim()) {
+        sessionStorage.setItem('wx_console_token', entered.trim());
+        headers['X-Auth-Token'] = entered.trim();
+        res = await fetch(url, { ...opts, headers });
+      }
+    } finally {
+      authPromptOpen = false;
+    }
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.detail || ('HTTP ' + res.status));
   return data;
@@ -1672,10 +1690,11 @@ async function refreshStatus(forceProbe = false) {
   document.getElementById('kpiSenderText').textContent = humanizeSender(s.sender);
 
   document.getElementById('kpiUptime').textContent = fmtUptime(s.uptime_sec);
-  document.getElementById('kpiDrafts').textContent = s.pending_drafts_count;
+  document.getElementById('kpiDrafts').textContent = (s.pending_drafts_count || 0) + (s.unknown_drafts_count || 0);
   const tabBadge = document.getElementById('tabDraftBadge');
-  tabBadge.style.display = s.pending_drafts_count > 0 ? 'inline-flex' : 'none';
-  tabBadge.textContent = s.pending_drafts_count;
+  const totalAttentionDrafts = (s.pending_drafts_count || 0) + (s.unknown_drafts_count || 0);
+  tabBadge.style.display = totalAttentionDrafts > 0 ? 'inline-flex' : 'none';
+  tabBadge.textContent = totalAttentionDrafts;
   document.getElementById('kpiQueueSub').textContent =
     `等对方说完：${s.debouncing.length} · 排队待发：${s.outbox.length} · 避让中：${rl.active_mutes.length}`;
 
@@ -1772,7 +1791,8 @@ async function loadDrafts(force = false) {
     draftEdits.set(activeEl.id, activeEl.value);
     return;
   }
-  const { drafts } = await api('/api/drafts?status=pending&limit=30');
+  const { drafts: rawDrafts } = await api('/api/drafts?limit=50');
+  const drafts = (rawDrafts || []).filter(d => d.status === 'pending' || d.status === 'unknown');
   const sig = JSON.stringify(drafts.map(d => [d.id, d.updated_at, d.status, d.reason]));
   if (!force && sig === lastDraftsSignature) {
     return;
@@ -1781,7 +1801,7 @@ async function loadDrafts(force = false) {
   const el = document.getElementById('draftList');
   if (!drafts.length) {
     draftEdits.clear();
-    el.innerHTML = '<div class="empty">太清爽了，当前没有待确认的草稿。<br/>你可以去「放心试玩与记录」点一下演练按钮，看看 AI 怎么帮你拟稿。</div>';
+    el.innerHTML = '<div class="empty">太清爽了，当前没有待确认或待核对的草稿。<br/>你可以去「放心试玩与记录」点一下演练按钮，看看 AI 怎么帮你拟稿。</div>';
     return;
   }
   const liveIds = new Set(drafts.map(d => 'draft-text-' + d.id));
@@ -1792,28 +1812,48 @@ async function loadDrafts(force = false) {
     const dp = d.delay_plan || {};
     const tid = 'draft-text-' + d.id;
     const val = draftEdits.has(tid) ? draftEdits.get(tid) : d.reply_text;
-    const waitTip = dp.effective_wait_sec != null
-      ? `拟人延迟：约停顿 ${dp.effective_wait_sec} 秒后发出（分 ${dp.segment_count ?? 1} 条）`
-      : '确认后将安全发送';
-    return `<div class="item-card">
+    const isUnknown = d.status === 'unknown';
+    const prog = dp.send_progress || null;
+    const waitTip = isUnknown
+      ? '⚠️ 发送结果未确认：请先切到微信窗口查看是否已发出，禁止盲目重发'
+      : (prog && prog.segments_sent > 0
+          ? `前 ${prog.segments_sent} 段已发出，下方仅为尚未发送的剩余段落`
+          : (dp.effective_wait_sec != null
+              ? `拟人延迟：约停顿 ${dp.effective_wait_sec} 秒后发出（分 ${dp.segment_count ?? 1} 条）`
+              : '确认后将安全发送'));
+    const actionsHtml = isUnknown
+      ? `<button class="btn btn-green btn-sm" onclick="resolveUnknownDraft(${d.id}, 'mark_sent')">微信已发出（标记完成）</button>
+         <button class="btn btn-primary btn-sm" onclick="resolveUnknownDraft(${d.id}, 'reopen_pending')">确认未发（退回待审）</button>
+         <button class="btn btn-sm" onclick="resolveUnknownDraft(${d.id}, 'reject')">直接忽略</button>`
+      : `<button class="btn btn-green btn-sm" onclick="approveDraft(${d.id}, false)">像真人一样延迟发</button>
+         <button class="btn btn-primary btn-sm" onclick="approveDraft(${d.id}, true)">马上发出去</button>
+         <button class="btn btn-sm" onclick="rejectDraft(${d.id})">先不回</button>`;
+    return `<div class="item-card" ${isUnknown ? 'style="border-color:rgba(255,159,10,0.55);background:rgba(255,159,10,0.06)"' : ''}>
       <div class="item-meta">
-        <span><strong style="color:var(--ink);font-size:14.5px">${esc(d.chat_title)}</strong> ${d.is_group ? '<span class="pill info">群聊</span>' : ''}</span>
+        <span><strong style="color:var(--ink);font-size:14.5px">${esc(d.chat_title)}</strong> ${d.is_group ? '<span class="pill info">群聊</span>' : ''} ${isUnknown ? '<span class="pill err">待人工核对</span>' : ''}</span>
         <span>${fmtTime(d.created_at)} · <span class="pill warn">${esc(d.reason)}</span></span>
       </div>
       <div class="chat-bubble-label">对方发来</div>
       <div class="chat-bubble-in">${esc(d.incoming_text)}</div>
-      <div class="chat-bubble-label">AI 帮你拟好的回复（可直接修改）</div>
-      <textarea id="${tid}" oninput="draftEdits.set('${tid}', this.value)">${esc(val)}</textarea>
+      <div class="chat-bubble-label">${isUnknown ? '待核对的回复内容' : 'AI 帮你拟好的回复（可直接修改）'}</div>
+      <textarea id="${tid}" ${isUnknown ? 'readonly' : ''} oninput="draftEdits.set('${tid}', this.value)">${esc(val)}</textarea>
       <div class="delay-caption">
         <span>${waitTip}</span>
       </div>
-      <div class="row-actions">
-        <button class="btn btn-green btn-sm" onclick="approveDraft(${d.id}, false)">像真人一样延迟发</button>
-        <button class="btn btn-primary btn-sm" onclick="approveDraft(${d.id}, true)">马上发出去</button>
-        <button class="btn btn-sm" onclick="rejectDraft(${d.id})">先不回</button>
-      </div>
+      <div class="row-actions">${actionsHtml}</div>
     </div>`;
   }).join('');
+}
+
+async function resolveUnknownDraft(id, action) {
+  try {
+    await api(`/api/drafts/${id}/resolve`, { method: 'POST', body: JSON.stringify({ action }) });
+    draftEdits.delete('draft-text-' + id);
+    lastDraftsSignature = '';
+    const labels = { mark_sent: '已标记为确认发出', reopen_pending: '已退回待审箱', reject: '已忽略该草稿' };
+    showToast(labels[action] || '处理完成');
+    await refreshAll();
+  } catch (e) { showToast('处理失败：' + e.message); }
 }
 
 async function approveDraft(id, immediately) {
@@ -2143,20 +2183,44 @@ async function removeWhitelist(val) {
 
 async function loadSessions() {
   const q = document.getElementById('sessionSearch').value.trim();
-  const { sessions } = await api('/api/sessions?limit=25&query=' + encodeURIComponent(q));
+  const { sessions, listener_mode } = await api('/api/sessions?limit=30&query=' + encodeURIComponent(q));
   const el = document.getElementById('sessionList');
   if (!sessions.length) {
     el.innerHTML = '<div class="empty">暂时没有拉取到微信聊天列表（如果使用桌面红点模式，请先展开电脑微信主窗口）</div>';
     return;
   }
-  el.innerHTML = sessions.map(s => `
+  const nameCounts = {};
+  sessions.forEach(s => {
+    const k = String(s.name || '').trim().toLowerCase().replace(/\s+/g, '');
+    nameCounts[k] = (nameCounts[k] || 0) + 1;
+  });
+  el.innerHTML = sessions.map(s => {
+    const k = String(s.name || '').trim().toLowerCase().replace(/\s+/g, '');
+    const isDup = (nameCounts[k] || 0) > 1;
+    // Prefer stable chat_id in local_db mode to prevent same-name impersonation/collision
+    const bindTarget = (listener_mode === 'local_db' && s.chat_id) ? s.chat_id : s.name;
+    const idBadge = (listener_mode === 'local_db' && s.chat_id)
+      ? `<span style="font-size:11px;color:var(--muted);margin-left:6px">${esc(String(s.chat_id).slice(0, 22))}</span>`
+      : '';
+    return `
     <div class="item-card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 14px">
       <div style="min-width:0">
-        <strong style="font-size:13.5px;color:var(--ink)">${esc(s.name)}</strong> ${s.is_group ? '<span class="pill info">群聊</span>' : ''}
+        <strong style="font-size:13.5px;color:var(--ink)">${esc(s.name)}</strong> ${s.is_group ? '<span class="pill info">群聊</span>' : ''} ${isDup ? '<span class="pill err">同名需改唯一备注</span>' : ''}${idBadge}
         <div style="font-size:12px;color:var(--muted);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc((s.last_message || '暂无消息预览').slice(0, 48))}</div>
       </div>
-      <button class="btn btn-sm btn-primary" data-target="${esc(s.name)}" onclick="addWhitelistTarget(this.dataset.target)">允许回复</button>
-    </div>`).join('');
+      <button class="btn btn-sm btn-primary" data-target="${esc(bindTarget)}" onclick="addWhitelistTarget(this.dataset.target)">${listener_mode === 'local_db' ? '按 ID 授权' : '允许回复'}</button>
+    </div>`;
+  }).join('');
+}
+
+async function migrateWhitelistIds() {
+  try {
+    const r = await api('/api/whitelist/migrate-ids', { method: 'POST' });
+    if (!r.ok) { showToast(r.detail || '当前模式无需迁移'); return; }
+    const msg = `已迁移 ${r.migrated.length} 项为稳定 ID` + (r.ambiguous.length ? `；${r.ambiguous.length} 项存在同名歧义未自动迁移` : '');
+    showToast(msg);
+    await loadConfig();
+  } catch (e) { showToast('迁移失败：' + e.message); }
 }
 
 async function saveFilterConfig() {
@@ -2285,7 +2349,7 @@ async function togglePause() {
     showToast('已恢复运行');
   } else {
     await api('/api/control/pause', { method: 'POST', body: JSON.stringify({ reason: '控制台手动暂停' }) });
-    showToast('已紧急暂停，所有自动发送已停止');
+    showToast('已紧急暂停，已停止所有后续自动发送（已发出的消息不会撤回）');
   }
   await refreshStatus();
 }

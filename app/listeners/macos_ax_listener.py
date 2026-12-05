@@ -453,7 +453,8 @@ class WeChatMacOSAXListener(MessageListener):
     @staticmethod
     def parse_raw_session_items(raw_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         parsed: list[dict[str, Any]] = []
-        seen_ids: set[str] = set()
+        seen_raws: set[str] = set()
+        title_counts: dict[str, int] = {}
         for entry in raw_items:
             raw = str(entry.get("raw") or "").strip()
             parts = [str(x).strip() for x in (entry.get("parts") or []) if str(x).strip()]
@@ -481,10 +482,15 @@ class WeChatMacOSAXListener(MessageListener):
             title_clean = _UNREAD_RE.sub("", parts[0]).strip()
             if not title_clean or title_clean.lower() in _NAV_STOPWORDS:
                 continue
-            cid = f"macax::{title_clean}"
-            if cid in seen_ids:
+            dedup_sig = raw or "\n".join(parts)
+            if dedup_sig in seen_raws:
                 continue
-            seen_ids.add(cid)
+            seen_raws.add(dedup_sig)
+
+            norm_k = title_clean.lower()
+            title_counts[norm_k] = title_counts.get(norm_k, 0) + 1
+            occ = title_counts[norm_k]
+            cid = f"macax::{title_clean}" if occ == 1 else f"macax::{title_clean}#{occ}"
 
             non_badge_parts = [p for p in parts[1:] if not p.isdigit() and not _UNREAD_RE.fullmatch(p)]
             preview = non_badge_parts[-1] if non_badge_parts else ""

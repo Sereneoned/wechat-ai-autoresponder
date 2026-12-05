@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import sys
 from pathlib import Path
@@ -14,6 +15,33 @@ from pydantic import BaseModel, Field, PrivateAttr, model_validator
 class ServerConfig(BaseModel):
     host: str = "127.0.0.1"
     port: int = Field(default=8765, ge=1024, le=65535)
+    auth_token: str = ""
+
+
+def is_loopback_host(host: str) -> bool:
+    """Return True strictly for loopback addresses (127.0.0.0/8, ::1, localhost)."""
+    h = (host or "").strip().lower()
+    if h.startswith("[") and h.endswith("]"):
+        h = h[1:-1]
+    if h == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
+
+
+def validate_server_security(host: str, auth_token: str) -> None:
+    """Block non-loopback deployment unless a strong console auth token (>=16 chars) is configured."""
+    if is_loopback_host(host):
+        return
+    tok = (auth_token or "").strip()
+    if len(tok) < 16:
+        raise ValueError(
+            f"安全拦截：检测到将控制台绑定到非本机地址 ({host})，但未配置足够强度的访问令牌 "
+            "（请在 config.yaml 设置 server.auth_token 或设置环境变量 WX_RESPONDER_AUTH_TOKEN，长度至少 16 位）。"
+            "本机使用请保持 127.0.0.1；远程访问强烈推荐配合 SSH 隧道或反向代理认证。"
+        )
 
 
 def default_readonly_plugin_dir() -> str:
@@ -195,11 +223,11 @@ class AppConfig(BaseModel):
     llm: LLMConfig = Field(default_factory=LLMConfig)
     sender: SenderConfig = Field(default_factory=SenderConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
-    # Tracks LLM sections whose api_key came from environment variables so save_config() never leaks them to disk.
+    # Tracks secret fields sourced from environment variables so save_config() never writes them to disk.
     _env_secret_sections: set[str] = PrivateAttr(default_factory=set)
 
     def masked_dict(self) -> dict[str, Any]:
-        """Return config dict with API keys masked for safe UI display."""
+        """Return config dict with API keys & server auth token masked for safe UI display."""
         data = self.model_dump()
         for section in ("openai_compat", "dify"):
             key = data["llm"][section].get("api_key", "")
@@ -208,6 +236,12 @@ class AppConfig(BaseModel):
                 "env" if section in self._env_secret_sections else ("config" if key else "none")
             )
             data["llm"][section]["api_key"] = _mask_secret(key)
+        tok = data["server"].get("auth_token", "")
+        data["server"]["auth_token_configured"] = bool(tok)
+        data["server"]["auth_token_source"] = (
+            "env" if "server.auth_token" in self._env_secret_sections else ("config" if tok else "none")
+        )
+        data["server"]["auth_token"] = _mask_secret(tok)
         return data
 
 
@@ -225,7 +259,7 @@ def _is_masked(val: str) -> bool:
 
 
 def _apply_env_secrets(cfg: AppConfig) -> AppConfig:
-    """Populate empty API keys from environment variables without persisting them to disk."""
+    """Populate empty API keys & console auth token from environment variables without persisting them to disk."""
     env_oai = os.environ.get("WX_OPENAI_API_KEY") or os.environ.get("OPENAI_API_KEY")
     if env_oai and not cfg.llm.openai_compat.api_key:
         cfg.llm.openai_compat.api_key = env_oai
@@ -234,6 +268,10 @@ def _apply_env_secrets(cfg: AppConfig) -> AppConfig:
     if env_dify and not cfg.llm.dify.api_key:
         cfg.llm.dify.api_key = env_dify
         cfg._env_secret_sections.add("dify")
+    env_tok = os.environ.get("WX_RESPONDER_AUTH_TOKEN")
+    if env_tok and not cfg.server.auth_token:
+        cfg.server.auth_token = env_tok.strip()
+        cfg._env_secret_sections.add("server.auth_token")
     return cfg
 
 
@@ -244,7 +282,7 @@ def deep_merge_config(current: AppConfig, patch: dict[str, Any]) -> AppConfig:
 
     def _merge(dst: dict[str, Any], src: dict[str, Any], parent_key: str = "") -> None:
         for k, v in src.items():
-            if k in ("api_key_configured", "api_key_source"):
+            if k in ("api_key_configured", "api_key_source", "auth_token_configured", "auth_token_source"):
                 continue
             if k == "api_key" and isinstance(v, str):
                 if _is_masked(v):
@@ -253,6 +291,12 @@ def deep_merge_config(current: AppConfig, patch: dict[str, Any]) -> AppConfig:
                 if parent_key in ("openai_compat", "dify"):
                     # User explicitly entered or cleared a key -> no longer env-only
                     env_sections.discard(parent_key)
+                dst[k] = v
+                continue
+            if k == "auth_token" and parent_key == "server" and isinstance(v, str):
+                if _is_masked(v):
+                    continue
+                env_sections.discard("server.auth_token")
                 dst[k] = v
                 continue
             if isinstance(v, dict) and isinstance(dst.get(k), dict):
@@ -283,6 +327,10 @@ def save_config(config_path: Path, cfg: AppConfig) -> None:
     tmp_path = config_path.with_suffix(".yaml.tmp")
     data = cfg.model_dump()
     for section in cfg._env_secret_sections:
+        if section == "server.auth_token":
+            if isinstance(data.get("server"), dict):
+                data["server"]["auth_token"] = ""
+            continue
         sec_obj = data.get("llm", {}).get(section)
         if isinstance(sec_obj, dict):
             sec_obj["api_key"] = ""

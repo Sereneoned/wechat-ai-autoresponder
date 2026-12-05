@@ -23,10 +23,193 @@ from app.config import SenderConfig
 from app.delay_engine import DelayEngine
 from app.listeners.macos_ax_listener import find_macos_wechat_processes
 from app.models import SendResult
-from app.sender.base import MessageSender
+from app.sender.base import ContinueCheck, MessageSender
 
 _MACOS_DEFAULT_PROCS = ("WeChat", "Weixin")
 _UTF8_ENV_HINT = {"LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
+_MAX_PASTEBOARD_SNAPSHOT_BYTES = 25 * 1024 * 1024
+
+
+def _sleep_interruptible(duration: float, should_continue: ContinueCheck | None) -> tuple[bool, str]:
+    if duration <= 0:
+        return (should_continue() if should_continue else (True, ""))
+    deadline = time.perf_counter() + duration
+    while True:
+        if should_continue is not None:
+            ok, reason = should_continue()
+            if not ok:
+                return False, reason
+        rem = deadline - time.perf_counter()
+        if rem <= 0:
+            return True, ""
+        time.sleep(min(0.05, rem))
+
+
+def _jxa_clipboard_snapshot_script(max_bytes: int = _MAX_PASTEBOARD_SNAPSHOT_BYTES) -> str:
+    """Capture NSPasteboard changeCount and multi-type items (images, RTF, file URLs, text) as base64."""
+    return f"""
+(function() {{
+  try {{
+    ObjC.import("AppKit");
+    var pb = $.NSPasteboard.generalPasteboard;
+    var changeCount = Number(pb.changeCount);
+    var pbItems = pb.pasteboardItems;
+    var outItems = [];
+    var totalBytes = 0;
+    var skippedLarge = false;
+    var count = pbItems ? Number(pbItems.count) : 0;
+    for (var i = 0; i < count; i++) {{
+      var item = pbItems.objectAtIndex(i);
+      var types = item.types;
+      var tCount = types ? Number(types.count) : 0;
+      var typeEntries = [];
+      for (var j = 0; j < tCount; j++) {{
+        var uti = ObjC.unwrap(types.objectAtIndex(j));
+        var data = item.dataForType(types.objectAtIndex(j));
+        if (!data || data.isNil()) continue;
+        var len = Number(data.length);
+        if (len <= 0) continue;
+        if (totalBytes + len > {int(max_bytes)}) {{
+          skippedLarge = true;
+          continue;
+        }}
+        var b64 = ObjC.unwrap(data.base64EncodedStringWithOptions(0));
+        typeEntries.push({{uti: String(uti), b64: String(b64)}});
+        totalBytes += len;
+      }}
+      if (typeEntries.length > 0) outItems.push(typeEntries);
+    }}
+    return JSON.stringify({{ok: true, change_count: changeCount, items: outItems, skipped_large: skippedLarge}});
+  }} catch (err) {{
+    return JSON.stringify({{ok: false, error: String(err)}});
+  }}
+}})();
+"""
+
+
+def _jxa_clipboard_change_count_script() -> str:
+    return """
+(function() {
+  try {
+    ObjC.import("AppKit");
+    var pb = $.NSPasteboard.generalPasteboard;
+    return JSON.stringify({ok: true, change_count: Number(pb.changeCount)});
+  } catch (err) {
+    return JSON.stringify({ok: false, error: String(err)});
+  }
+})();
+"""
+
+
+def _jxa_clipboard_restore_script(items: list[list[dict[str, str]]]) -> str:
+    payload = json.dumps(items)
+    return f"""
+(function() {{
+  try {{
+    ObjC.import("AppKit");
+    var rawItems = {payload};
+    var pb = $.NSPasteboard.generalPasteboard;
+    pb.clearContents();
+    var arr = $.NSMutableArray.alloc.init;
+    for (var i = 0; i < rawItems.length; i++) {{
+      var pbItem = $.NSPasteboardItem.alloc.init;
+      var entries = rawItems[i];
+      for (var j = 0; j < entries.length; j++) {{
+        var d = $.NSData.alloc.initWithBase64EncodedStringOptions(entries[j].b64, 0);
+        if (d && !d.isNil()) {{
+          pbItem.setDataForType(d, entries[j].uti);
+        }}
+      }}
+      arr.addObject(pbItem);
+    }}
+    var ok = Boolean(pb.writeObjects(arr));
+    return JSON.stringify({{ok: ok}});
+  }} catch (err) {{
+    return JSON.stringify({{ok: false, error: String(err)}});
+  }}
+}})();
+"""
+
+
+class _MacOSClipboardGuard:
+    """NSPasteboard multi-format + changeCount guard with clean pbcopy/pbpaste fallback."""
+
+    def __init__(self, *, enabled: bool = True) -> None:
+        self.enabled = enabled
+        self._native_items: list[list[dict[str, str]]] | None = None
+        self._last_change_count: int | None = None
+        self._saved_text: str | None = None
+        self._last_written_text: str | None = None
+        self.warning: str = ""
+
+    @staticmethod
+    def _run_pb_jxa(script: str) -> dict[str, Any] | None:
+        rc, out, _ = _run_osascript(script, lang="JavaScript", timeout=4.0)
+        if rc != 0 or not out:
+            return None
+        try:
+            data = json.loads(out)
+        except Exception:
+            return None
+        return data if isinstance(data, dict) else None
+
+    def snapshot(self) -> None:
+        if not self.enabled:
+            return
+        # Attempt NSPasteboard multi-format snapshot when real AppKit pasteboard responds
+        snap = self._run_pb_jxa(_jxa_clipboard_snapshot_script())
+        if snap and snap.get("ok") and "change_count" in snap and isinstance(snap.get("items"), list):
+            self._native_items = snap["items"]
+            self._last_change_count = int(snap["change_count"])
+            if snap.get("skipped_large"):
+                self.warning = "发送前剪贴板包含超过 25MB 的对象，仅备份了其余较小格式"
+            return
+        # Fallback to plain-text pbpaste (also used seamlessly by unit tests)
+        self._saved_text = _pbpaste()
+
+    def write_text(self, text: str) -> bool:
+        ok = _pbcopy(text)
+        if ok:
+            self._last_written_text = text
+            if self._native_items is not None:
+                cc = self._run_pb_jxa(_jxa_clipboard_change_count_script())
+                if cc and cc.get("ok") and "change_count" in cc:
+                    self._last_change_count = int(cc["change_count"])
+        return ok
+
+    def restore(self) -> str:
+        if not self.enabled:
+            return ""
+        if self._native_items is not None:
+            cc = self._run_pb_jxa(_jxa_clipboard_change_count_script())
+            if (
+                cc
+                and cc.get("ok")
+                and "change_count" in cc
+                and self._last_change_count is not None
+                and int(cc["change_count"]) != self._last_change_count
+            ):
+                self.warning = "发送期间检测到用户新复制了剪贴板内容，已保留新内容未覆盖"
+                return self.warning
+            if self._native_items:
+                res = self._run_pb_jxa(_jxa_clipboard_restore_script(self._native_items))
+                if not (res and res.get("ok")):
+                    self.warning = "macOS 多格式剪贴板恢复失败，建议检查剪贴板内容"
+            return self.warning
+
+        if self._saved_text is None:
+            return self.warning
+        cur_clip = _pbpaste()
+        if (
+            self._last_written_text is not None
+            and cur_clip is not None
+            and cur_clip != self._last_written_text
+            and cur_clip != self._saved_text
+        ):
+            self.warning = "发送期间检测到用户新复制了剪贴板内容，已保留新内容未覆盖"
+            return self.warning
+        _pbcopy(self._saved_text)
+        return self.warning
 
 
 def _norm_title(text: str) -> str:
@@ -377,41 +560,52 @@ end tell
         chat_title: str,
         segments: list[str],
         segment_gaps_sec: list[float],
+        *,
+        should_continue: ContinueCheck | None = None,
     ) -> SendResult:
         t0 = time.perf_counter()
         if sys.platform != "darwin":
-            return SendResult(ok=False, detail="WeChatMacOSSender 仅支持在 macOS 上运行")
+            return SendResult(ok=False, status="failed", detail="WeChatMacOSSender 仅支持在 macOS 上运行")
 
         clean_segments = [s.strip() for s in segments if s and s.strip()]
         if not clean_segments:
-            return SendResult(ok=False, detail="发送内容为空，已取消")
+            return SendResult(ok=False, status="failed", detail="发送内容为空，已取消")
 
         procs = self._find_running_processes()
         if not procs:
             return SendResult(
                 ok=False,
+                status="failed",
                 detail=f"未检测到运行中的 macOS 微信进程 ({', '.join(self._effective_process_names())})",
             )
         proc_name = procs[0]["name"]
 
-        saved_clipboard: str | None = _pbpaste() if self.cfg.restore_clipboard else None
+        clip_guard = _MacOSClipboardGuard(enabled=self.cfg.restore_clipboard)
+        clip_guard.snapshot()
         sent_count = 0
+        seg_results: list[dict[str, Any]] = []
+        enter_dispatched = False
+        result: SendResult | None = None
         try:
             ok_act, err_act = self._activate_wechat(proc_name)
             if not ok_act:
-                return SendResult(ok=False, detail=f"激活 macOS 微信窗口失败: {err_act}")
+                result = SendResult(ok=False, status="failed", detail=f"激活 macOS 微信窗口失败: {err_act}")
+                return result
 
             # Open search bar (Cmd+F), paste target chat title, press Return
             ok_k, err_k = self._send_keystroke(proc_name, "f", ["command"])
             if not ok_k:
-                return SendResult(
+                result = SendResult(
                     ok=False,
+                    status="failed",
                     detail=f"发送 Cmd+F 失败（请确认已授予「辅助功能」权限）: {err_k}",
                 )
+                return result
             time.sleep(max(0.35, self.delay_engine.sample_ui_jitter()))
 
-            if not _pbcopy(chat_title):
-                return SendResult(ok=False, detail="写入 macOS 剪贴板失败 (pbcopy)")
+            if not clip_guard.write_text(chat_title):
+                result = SendResult(ok=False, status="failed", detail="写入 macOS 剪贴板失败 (pbcopy)")
+                return result
             self._send_keystroke(proc_name, "a", ["command"])
             time.sleep(0.08)
             self._send_keystroke(proc_name, "v", ["command"])
@@ -423,8 +617,9 @@ end tell
             verified_ok, observed_title = self._verify_active_chat_title(proc_name, chat_title)
             if self.cfg.strict_title_verify and not verified_ok:
                 self._send_keycode(proc_name, 53)  # Escape
-                return SendResult(
+                result = SendResult(
                     ok=False,
+                    status="failed",
                     detail=(
                         f"macOS 窗口标题强校验未通过！目标「{chat_title}」，"
                         f"当前识别到「{observed_title or '未知'}」，为防止串台已中止发送"
@@ -432,12 +627,14 @@ end tell
                     verified_title=observed_title,
                     elapsed_sec=round(time.perf_counter() - t0, 2),
                 )
+                return result
 
             input_ok, input_err = self._focus_input_box(proc_name)
             if not input_ok:
                 self._send_keycode(proc_name, 53)  # Escape
-                return SendResult(
+                result = SendResult(
                     ok=False,
+                    status="failed",
                     detail=(
                         f"已核对会话标题「{observed_title or chat_title}」，但未定位/聚焦 macOS 微信消息输入框"
                         f"（{input_err}），为防误粘贴已中止发送"
@@ -445,39 +642,124 @@ end tell
                     verified_title=observed_title,
                     elapsed_sec=round(time.perf_counter() - t0, 2),
                 )
+                return result
 
             for idx, seg in enumerate(clean_segments):
-                if not _pbcopy(seg):
-                    return SendResult(
+                if should_continue is not None:
+                    ok_cont, cancel_reason = should_continue()
+                    if not ok_cont:
+                        seg_results.append({"index": idx, "status": "cancelled", "detail": cancel_reason})
+                        result = SendResult(
+                            ok=False,
+                            status="failed",
+                            cancelled=True,
+                            detail=f"发送已中止（{cancel_reason}），已停止后续第 {idx + 1} 段发送",
+                            verified_title=observed_title or chat_title,
+                            segments_sent=sent_count,
+                            segment_results=seg_results,
+                            elapsed_sec=round(time.perf_counter() - t0, 2),
+                        )
+                        return result
+
+                # Per-segment re-verification before segment 2+ (defends against mid-gap window/chat switch)
+                if idx > 0:
+                    if self.cfg.strict_title_verify:
+                        re_ok, re_obs = self._verify_active_chat_title(proc_name, chat_title)
+                        if not re_ok:
+                            self._send_keycode(proc_name, 53)  # Escape
+                            seg_results.append(
+                                {"index": idx, "status": "failed", "detail": f"段间标题变更为「{re_obs or '未知'}」"}
+                            )
+                            result = SendResult(
+                                ok=False,
+                                status="failed",
+                                detail=(
+                                    f"第 {idx + 1} 段发送前检测到 macOS 微信会话已切换为「{re_obs or '未知'}」，"
+                                    f"为防串台已中止后续发送（前 {sent_count} 段已发出）"
+                                ),
+                                verified_title=re_obs,
+                                segments_sent=sent_count,
+                                segment_results=seg_results,
+                                elapsed_sec=round(time.perf_counter() - t0, 2),
+                            )
+                            return result
+                    re_inp_ok, re_inp_err = self._focus_input_box(proc_name)
+                    if not re_inp_ok:
+                        self._send_keycode(proc_name, 53)  # Escape
+                        seg_results.append({"index": idx, "status": "failed", "detail": re_inp_err})
+                        result = SendResult(
+                            ok=False,
+                            status="failed",
+                            detail=f"第 {idx + 1} 段发送前未能重新聚焦输入框（{re_inp_err}），已中止后续发送",
+                            verified_title=observed_title or chat_title,
+                            segments_sent=sent_count,
+                            segment_results=seg_results,
+                            elapsed_sec=round(time.perf_counter() - t0, 2),
+                        )
+                        return result
+
+                if not clip_guard.write_text(seg):
+                    seg_results.append({"index": idx, "status": "failed", "detail": "pbcopy failed"})
+                    result = SendResult(
                         ok=False,
+                        status="failed",
                         detail=f"第 {idx + 1} 段写入 macOS 剪贴板失败",
                         verified_title=observed_title or chat_title,
                         segments_sent=sent_count,
+                        segment_results=seg_results,
                         elapsed_sec=round(time.perf_counter() - t0, 2),
                     )
+                    return result
                 time.sleep(self.delay_engine.sample_ui_jitter() * 0.6)
                 ok_v, err_v = self._send_keystroke(proc_name, "v", ["command"])
                 if not ok_v:
-                    return SendResult(
+                    seg_results.append({"index": idx, "status": "failed", "detail": err_v})
+                    result = SendResult(
                         ok=False,
+                        status="failed",
                         detail=f"粘贴发送失败: {err_v}",
                         verified_title=observed_title or chat_title,
                         segments_sent=sent_count,
+                        segment_results=seg_results,
                         elapsed_sec=round(time.perf_counter() - t0, 2),
                     )
+                    return result
                 time.sleep(self.delay_engine.sample_ui_jitter())
+                enter_dispatched = True
                 ok_ret, err_ret = self._send_keycode(proc_name, 36)  # Return
                 if not ok_ret:
-                    return SendResult(
+                    enter_dispatched = False
+                    seg_results.append({"index": idx, "status": "unknown", "detail": err_ret})
+                    result = SendResult(
                         ok=False,
-                        detail=f"回车发送失败: {err_ret}",
+                        status="unknown",
+                        detail=f"第 {idx + 1} 段回车发送返回异常（是否发出不确定，请到微信核对）: {err_ret}",
                         verified_title=observed_title or chat_title,
                         segments_sent=sent_count,
+                        segment_results=seg_results,
                         elapsed_sec=round(time.perf_counter() - t0, 2),
                     )
+                    return result
+                enter_dispatched = False
                 sent_count += 1
+                seg_results.append({"index": idx, "status": "sent", "detail": "ok"})
                 if idx < len(segment_gaps_sec) and segment_gaps_sec[idx] > 0:
-                    time.sleep(segment_gaps_sec[idx])
+                    ok_sleep, sleep_cancel = _sleep_interruptible(segment_gaps_sec[idx], should_continue)
+                    if not ok_sleep:
+                        seg_results.append(
+                            {"index": idx + 1, "status": "cancelled", "detail": sleep_cancel}
+                        )
+                        result = SendResult(
+                            ok=False,
+                            status="failed",
+                            cancelled=True,
+                            detail=f"段间等待被中止（{sleep_cancel}），已停止后续段落发送",
+                            verified_title=observed_title or chat_title,
+                            segments_sent=sent_count,
+                            segment_results=seg_results,
+                            elapsed_sec=round(time.perf_counter() - t0, 2),
+                        )
+                        return result
 
             # Optional focus parking (e.g. "文件传输助手") so pure AX mode still gets unread badges on round 2
             park_chat = (self.cfg.park_after_send_chat or "").strip()
@@ -486,7 +768,7 @@ end tell
                     time.sleep(self.delay_engine.sample_ui_jitter())
                     self._send_keystroke(proc_name, "f", ["command"])
                     time.sleep(max(0.3, self.delay_engine.sample_ui_jitter()))
-                    if _pbcopy(park_chat):
+                    if clip_guard.write_text(park_chat):
                         self._send_keystroke(proc_name, "a", ["command"])
                         time.sleep(0.08)
                         self._send_keystroke(proc_name, "v", ["command"])
@@ -495,24 +777,36 @@ end tell
                 except Exception:
                     pass
 
-            return SendResult(
+            result = SendResult(
                 ok=True,
+                status="sent",
                 detail=f"已通过 macOS 辅助功能向「{chat_title}」安全发送 {sent_count} 段消息",
                 verified_title=observed_title or chat_title,
                 dry_run=False,
                 segments_sent=sent_count,
+                segment_results=seg_results,
                 elapsed_sec=round(time.perf_counter() - t0, 2),
             )
+            return result
         except Exception as exc:
-            return SendResult(
+            status_val = "unknown" if enter_dispatched else "failed"
+            result = SendResult(
                 ok=False,
-                detail=f"macOS 微信发送过程异常: {exc}",
+                status=status_val,
+                detail=(
+                    f"第 {sent_count + 1} 段回车后发生异常（是否已发出不确定，请到微信核对）: {exc}"
+                    if enter_dispatched
+                    else f"macOS 微信发送过程异常: {exc}"
+                ),
                 segments_sent=sent_count,
+                segment_results=seg_results,
                 elapsed_sec=round(time.perf_counter() - t0, 2),
             )
+            return result
         finally:
-            if self.cfg.restore_clipboard and saved_clipboard is not None:
-                _pbcopy(saved_clipboard)
+            clip_warn = clip_guard.restore()
+            if clip_warn and result is not None and not result.clipboard_warning:
+                result.clipboard_warning = clip_warn
 
     def probe(self) -> dict[str, Any]:
         """Read-only probe of macOS WeChat process & Accessibility readiness (never steals focus)."""

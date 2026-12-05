@@ -64,7 +64,7 @@ class DraftRecord:
     incoming_text: str
     reply_text: str
     reason: str
-    status: Literal["pending", "approved", "rejected", "sent"]
+    status: Literal["pending", "approved", "rejected", "sent", "unknown"]
     delay_plan: dict[str, Any]
     created_at: float
     updated_at: float
@@ -96,3 +96,11 @@ class SendResult:
     dry_run: bool = False
     segments_sent: int = 0
     elapsed_sec: float = 0.0
+    status: Literal["sent", "failed", "unknown", ""] = ""
+    segment_results: list[dict[str, Any]] = field(default_factory=list)
+    clipboard_warning: str = ""
+    cancelled: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.status:
+            self.status = "sent" if self.ok else "failed"

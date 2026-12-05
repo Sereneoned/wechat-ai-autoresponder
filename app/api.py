@@ -2,19 +2,64 @@
 
 from __future__ import annotations
 
+import hmac
+import os
 import threading
 import time
 from typing import Any, Literal
+from urllib.parse import urlparse
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from app.config import is_loopback_host
 from app.engine import AutoResponderEngine
 from app.listeners.macos_ax_listener import diagnose_macos_ax_structure
 from app.llm.ollama_local import ollama_manager
 from app.models import IncomingMessage
 
-router = APIRouter(prefix="/api")
+
+def _enforce_console_security(request: Request) -> None:
+    """Unified authentication + Origin CSRF guard applied to EVERY /api/* route."""
+    eng: AutoResponderEngine = request.app.state.engine
+    expected_token = (os.environ.get("WX_RESPONDER_AUTH_TOKEN") or eng.config.server.auth_token or "").strip()
+    host_cfg = (os.environ.get("WX_RESPONDER_HOST") or eng.config.server.host or "127.0.0.1").strip()
+
+    # 1. Require high-strength token whenever configured OR whenever bound to a non-loopback interface
+    if expected_token or not is_loopback_host(host_cfg):
+        if len(expected_token) < 16:
+            raise HTTPException(
+                status_code=503,
+                detail="控制台部署在非回环地址但未配置 >=16 位访问令牌，所有 API 已安全拦截",
+            )
+        provided = ""
+        auth_header = (request.headers.get("authorization") or "").strip()
+        if auth_header.lower().startswith("bearer "):
+            provided = auth_header[7:].strip()
+        elif request.headers.get("x-auth-token"):
+            provided = (request.headers.get("x-auth-token") or "").strip()
+        if not provided or not hmac.compare_digest(provided, expected_token):
+            raise HTTPException(
+                status_code=401,
+                detail="未授权访问：请在请求头携带 Authorization: Bearer <token> 或 X-Auth-Token",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+    # 2. Cross-origin CSRF protection on mutating requests when browser supplies an Origin header
+    if request.method in ("POST", "PUT", "DELETE", "PATCH"):
+        origin = (request.headers.get("origin") or "").strip()
+        req_host = (request.headers.get("host") or "").strip().lower()
+        if origin and req_host:
+            parsed = urlparse(origin)
+            origin_netloc = (parsed.netloc or "").strip().lower()
+            if origin_netloc != req_host:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"跨站请求已拦截（Origin={origin_netloc} 与 Host={req_host} 不一致）",
+                )
+
+
+router = APIRouter(prefix="/api", dependencies=[Depends(_enforce_console_security)])
 
 
 class ModePayload(BaseModel):
@@ -29,6 +74,10 @@ class ApproveDraftPayload(BaseModel):
     reply_text: str | None = None
     send_immediately: bool = False
     dry_run_override: bool | None = None
+
+
+class ResolveDraftPayload(BaseModel):
+    action: Literal["mark_sent", "reopen_pending", "reject"]
 
 
 class WhitelistPayload(BaseModel):
@@ -156,6 +205,17 @@ def reject_draft(draft_id: int, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.post("/drafts/{draft_id}/resolve")
+def resolve_unknown_draft(draft_id: int, payload: ResolveDraftPayload, request: Request) -> dict[str, Any]:
+    try:
+        draft = _eng(request).resolve_unknown_draft(draft_id, payload.action)
+        return {"ok": True, "draft": draft}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/mutes")
 def list_mutes(request: Request) -> dict[str, Any]:
     return {"mutes": _eng(request).store.list_active_mutes()}
@@ -195,6 +255,11 @@ def remove_whitelist(payload: WhitelistPayload, request: Request) -> dict[str, A
     wl = [x for x in eng.config.listener.whitelist if x != target]
     eng.update_config({"listener": {"whitelist": wl}})
     return {"ok": True, "whitelist": wl}
+
+
+@router.post("/whitelist/migrate-ids")
+def migrate_whitelist_ids(request: Request) -> dict[str, Any]:
+    return _eng(request).migrate_whitelist_names_to_ids()
 
 
 @router.post("/health/llm")

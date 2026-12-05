@@ -100,6 +100,7 @@ class WeChatUIAListener(MessageListener):
                     pass
 
                 items: list[dict[str, Any]] = []
+                title_counts: dict[str, int] = {}
                 # Walk up to depth 6 looking for ListItem controls (works across WeChat 3.9 & 4.x Qt/UIA)
                 stack = [(win, 0)]
                 while stack and len(items) < 40:
@@ -122,9 +123,13 @@ class WeChatUIAListener(MessageListener):
                         title_clean = _UNREAD_RE.sub("", title).strip()
                         preview = lines[-1] if len(lines) > 1 else ""
                         is_group = ("[有人@我]" in cname) or bool(_GROUP_PREVIEW_RE.match(preview))
+                        norm_k = title_clean.lower()
+                        title_counts[norm_k] = title_counts.get(norm_k, 0) + 1
+                        occ = title_counts[norm_k]
+                        cid = f"uia::{title_clean}" if occ == 1 else f"uia::{title_clean}#{occ}"
                         items.append(
                             {
-                                "chat_id": f"uia::{title_clean}",
+                                "chat_id": cid,
                                 "name": title_clean,
                                 "is_group": is_group,
                                 "unread": unread,

@@ -229,3 +229,74 @@ class LocalWeChatDBListener(MessageListener):
             "detail": self._init_error or "已安全接入本机微信 4.x 本地只读数据库（零修改原插件，支持精准检测人工接管）",
             "tracked_sessions": len(self._session_ts),
         }
+
+    def confirm_outgoing_messages(
+        self,
+        chat_id: str,
+        expected_segments: list[str],
+        *,
+        after_ts: float,
+        timeout_sec: float = 1.8,
+    ) -> dict[str, Any] | None:
+        """Read back outgoing 'me' messages from WeChat local DB to confirm delivery & capture exact local_id."""
+        store = self._ensure_store()
+        if store is None:
+            return None
+
+        clean_expected = [s.strip() for s in expected_segments if s and s.strip()]
+        if not clean_expected:
+            return {"supported": True, "confirmed_count": 0, "matched_local_ids": [], "missing_segments": []}
+
+        def _norm(txt: str) -> str:
+            return " ".join((txt or "").strip().split())
+
+        deadline = time.time() + max(0.2, timeout_sec)
+        matched_pairs: list[tuple[str, int]] = []
+        missing: list[str] = list(clean_expected)
+
+        while True:
+            try:
+                res = store.get_messages(chat_id, limit=20, include_media=False, transcribe_voice=False)
+                msgs = res.get("messages") or []
+            except Exception:
+                return None
+
+            # Match each expected segment 1-to-1 against outgoing messages written around/after send start
+            used_lids: set[int] = set()
+            matched_pairs = []
+            missing = []
+            min_ts = int(after_ts) - 2
+            outgoing = [
+                m
+                for m in msgs
+                if str(m.get("sender") or "") == "我" and int(m.get("timestamp") or 0) >= min_ts
+            ]
+            for seg in clean_expected:
+                want = _norm(seg)
+                found_lid = 0
+                for m in outgoing:
+                    lid = int(m.get("local_id") or 0)
+                    if lid > 0 and lid in used_lids:
+                        continue
+                    if _norm(str(m.get("text") or "")) == want:
+                        found_lid = lid
+                        if lid > 0:
+                            used_lids.add(lid)
+                        break
+                if found_lid > 0 or any(
+                    _norm(str(m.get("text") or "")) == want and int(m.get("local_id") or 0) == 0 for m in outgoing
+                ):
+                    matched_pairs.append((seg, found_lid))
+                else:
+                    missing.append(seg)
+
+            if not missing or time.time() >= deadline:
+                break
+            time.sleep(0.2)
+
+        return {
+            "supported": True,
+            "confirmed_count": len(matched_pairs),
+            "matched_local_ids": matched_pairs,
+            "missing_segments": missing,
+        }

@@ -26,3 +26,14 @@ class MessageListener(ABC):
     @abstractmethod
     def health(self) -> dict[str, Any]:
         """Return listener health/connectivity summary."""
+
+    def confirm_outgoing_messages(
+        self,
+        chat_id: str,
+        expected_segments: list[str],
+        *,
+        after_ts: float,
+        timeout_sec: float = 1.8,
+    ) -> dict[str, Any] | None:
+        """Optionally verify sent segments landed in WeChat DB and return matched local_ids (None if unsupported)."""
+        return None

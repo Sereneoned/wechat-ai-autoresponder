@@ -51,7 +51,10 @@ class StateStore:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     chat_id TEXT NOT NULL,
                     text_hash TEXT NOT NULL,
-                    sent_at REAL NOT NULL
+                    sent_at REAL NOT NULL,
+                    consumed INTEGER NOT NULL DEFAULT 0,
+                    matched_local_id INTEGER NOT NULL DEFAULT 0,
+                    expires_at REAL NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS idx_bot_echo_lookup ON bot_echo_hashes(chat_id, text_hash, sent_at);
 
@@ -108,6 +111,24 @@ class StateStore:
                 """
             )
             self._conn.commit()
+            # Backward-compatible schema migration for existing state.db files
+            cols = {
+                r["name"]
+                for r in self._conn.execute("PRAGMA table_info(bot_echo_hashes)").fetchall()
+            }
+            if "consumed" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE bot_echo_hashes ADD COLUMN consumed INTEGER NOT NULL DEFAULT 0"
+                )
+            if "matched_local_id" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE bot_echo_hashes ADD COLUMN matched_local_id INTEGER NOT NULL DEFAULT 0"
+                )
+            if "expires_at" not in cols:
+                self._conn.execute(
+                    "ALTER TABLE bot_echo_hashes ADD COLUMN expires_at REAL NOT NULL DEFAULT 0"
+                )
+            self._conn.commit()
 
     def close(self) -> None:
         with self._lock:
@@ -147,19 +168,25 @@ class StateStore:
         *,
         segments: list[str] | None = None,
         sent_at: float | None = None,
+        ttl_sec: float = 45.0,
     ) -> list[tuple[int, str]]:
-        """Pre-register bot echo hashes BEFORE desktop send starts to eliminate multi-segment race windows."""
+        """Pre-register single-use bot echo tokens BEFORE desktop send starts (one token per expected bubble)."""
         ts = sent_at if sent_at is not None else time.time()
-        echo_candidates = [reply_text]
+        expires = ts + max(5.0, ttl_sec)
         if segments:
-            echo_candidates.extend(seg for seg in segments if seg and seg.strip())
-        echo_hashes = list(dict.fromkeys(text_fingerprint(chat_id, txt) for txt in echo_candidates if txt and txt.strip()))
+            echo_candidates = [seg for seg in segments if seg and seg.strip()]
+        else:
+            echo_candidates = [reply_text] if (reply_text and reply_text.strip()) else []
         inserted: list[tuple[int, str]] = []
         with self._lock:
-            for eh in echo_hashes:
+            for txt in echo_candidates:
+                eh = text_fingerprint(chat_id, txt)
                 cur = self._conn.execute(
-                    "INSERT INTO bot_echo_hashes (chat_id, text_hash, sent_at) VALUES (?, ?, ?)",
-                    (chat_id, eh, ts),
+                    """
+                    INSERT INTO bot_echo_hashes (chat_id, text_hash, sent_at, consumed, matched_local_id, expires_at)
+                    VALUES (?, ?, ?, 0, 0, ?)
+                    """,
+                    (chat_id, eh, ts, expires),
                 )
                 inserted.append((int(cur.lastrowid), eh))
             self._conn.execute(
@@ -169,17 +196,73 @@ class StateStore:
             self._conn.commit()
         return inserted
 
-    def refresh_bot_echo_ids(self, row_ids: list[int], *, sent_at: float | None = None) -> None:
+    def refresh_bot_echo_ids(
+        self, row_ids: list[int], *, sent_at: float | None = None, ttl_sec: float = 35.0
+    ) -> None:
         if not row_ids:
             return
         ts = sent_at if sent_at is not None else time.time()
+        expires = ts + max(5.0, ttl_sec)
         placeholders = ",".join("?" for _ in row_ids)
         with self._lock:
             self._conn.execute(
-                f"UPDATE bot_echo_hashes SET sent_at = ? WHERE id IN ({placeholders})",
-                [ts, *row_ids],
+                f"UPDATE bot_echo_hashes SET sent_at = ?, expires_at = ? WHERE id IN ({placeholders})",
+                [ts, expires, *row_ids],
             )
             self._conn.commit()
+
+    def bind_bot_echo_local_id(
+        self,
+        chat_id: str,
+        text: str,
+        local_id: int,
+        *,
+        row_id: int | None = None,
+        sent_at: float | None = None,
+    ) -> bool:
+        """Bind a post-send DB-confirmed WeChat local_id directly to a bot echo token (exact identity matching)."""
+        if local_id <= 0:
+            return False
+        ts = sent_at if sent_at is not None else time.time()
+        h = text_fingerprint(chat_id, text)
+        with self._lock:
+            target_id = row_id
+            if target_id is None:
+                row = self._conn.execute(
+                    """
+                    SELECT id FROM bot_echo_hashes
+                    WHERE chat_id=? AND text_hash=? AND consumed=0
+                    ORDER BY id DESC LIMIT 1
+                    """,
+                    (chat_id, h),
+                ).fetchone()
+                target_id = int(row["id"]) if row is not None else None
+            if target_id is not None:
+                self._conn.execute(
+                    "UPDATE bot_echo_hashes SET consumed=1, matched_local_id=?, sent_at=? WHERE id=?",
+                    (int(local_id), ts, int(target_id)),
+                )
+            else:
+                self._conn.execute(
+                    """
+                    INSERT INTO bot_echo_hashes (chat_id, text_hash, sent_at, consumed, matched_local_id, expires_at)
+                    VALUES (?, ?, ?, 1, ?, ?)
+                    """,
+                    (chat_id, h, ts, int(local_id), ts + 180.0),
+                )
+            self._conn.commit()
+            return True
+
+    def clear_unconsumed_bot_echo(self, chat_id: str, text: str) -> int:
+        """Remove unconsumed echo tokens for a message verified NOT sent (prevents swallowing future human text)."""
+        h = text_fingerprint(chat_id, text)
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM bot_echo_hashes WHERE chat_id=? AND text_hash=? AND consumed=0",
+                (chat_id, h),
+            )
+            self._conn.commit()
+            return int(cur.rowcount)
 
     def remove_bot_echo_ids(self, row_ids: list[int]) -> None:
         if not row_ids:
@@ -205,10 +288,11 @@ class StateStore:
     ) -> None:
         ts = sent_at if sent_at is not None else time.time()
         h = text_fingerprint(chat_id, reply_text)
-        echo_candidates = [reply_text]
         if segments:
-            echo_candidates.extend(seg for seg in segments if seg and seg.strip())
-        echo_hashes = list(dict.fromkeys(text_fingerprint(chat_id, txt) for txt in echo_candidates if txt and txt.strip()))
+            echo_candidates = [seg for seg in segments if seg and seg.strip()]
+        else:
+            echo_candidates = [reply_text] if (reply_text and reply_text.strip()) else []
+        echo_hashes = [text_fingerprint(chat_id, txt) for txt in echo_candidates]
         with self._lock:
             self._conn.execute(
                 """
@@ -219,8 +303,11 @@ class StateStore:
             )
             if not dry_run and record_echo:
                 self._conn.executemany(
-                    "INSERT INTO bot_echo_hashes (chat_id, text_hash, sent_at) VALUES (?, ?, ?)",
-                    [(chat_id, eh, ts) for eh in echo_hashes],
+                    """
+                    INSERT INTO bot_echo_hashes (chat_id, text_hash, sent_at, consumed, matched_local_id, expires_at)
+                    VALUES (?, ?, ?, 0, 0, ?)
+                    """,
+                    [(chat_id, eh, ts, ts + 35.0) for eh in echo_hashes],
                 )
                 self._conn.execute(
                     "DELETE FROM bot_echo_hashes WHERE sent_at < ?",
@@ -228,10 +315,54 @@ class StateStore:
                 )
             self._conn.commit()
 
-    def is_recent_bot_message(
-        self, chat_id: str, text: str, *, within_sec: float = 180.0, now: float | None = None
+    def consume_bot_echo(
+        self,
+        chat_id: str,
+        text: str,
+        *,
+        local_id: int = 0,
+        within_sec: float = 35.0,
+        now: float | None = None,
     ) -> bool:
-        """Check whether an outgoing 'me' message matches a recent bot reply or sent segment (avoids false human-takeover mute)."""
+        """Strictly match & consume ONE bot echo (by confirmed local_id first, else single-use short-TTL token)."""
+        t = now if now is not None else time.time()
+        h = text_fingerprint(chat_id, text)
+        cutoff = t - within_sec
+        with self._lock:
+            if local_id > 0:
+                bound = self._conn.execute(
+                    """
+                    SELECT id FROM bot_echo_hashes
+                    WHERE chat_id=? AND matched_local_id=?
+                    LIMIT 1
+                    """,
+                    (chat_id, int(local_id)),
+                ).fetchone()
+                if bound is not None:
+                    return True
+
+            row = self._conn.execute(
+                """
+                SELECT id FROM bot_echo_hashes
+                WHERE chat_id=? AND text_hash=? AND consumed=0
+                  AND sent_at >= ? AND (expires_at = 0 OR expires_at >= ?)
+                ORDER BY id ASC LIMIT 1
+                """,
+                (chat_id, h, cutoff, t),
+            ).fetchone()
+            if row is not None:
+                self._conn.execute(
+                    "UPDATE bot_echo_hashes SET consumed=1, matched_local_id=? WHERE id=?",
+                    (int(local_id) if local_id > 0 else 0, int(row["id"])),
+                )
+                self._conn.commit()
+                return True
+            return False
+
+    def is_recent_bot_message(
+        self, chat_id: str, text: str, *, within_sec: float = 35.0, now: float | None = None
+    ) -> bool:
+        """Non-consuming read-only check whether text matches a recent bot echo record."""
         t = now if now is not None else time.time()
         h = text_fingerprint(chat_id, text)
         cutoff = t - within_sec
@@ -240,19 +371,10 @@ class StateStore:
                 """
                 SELECT 1 FROM bot_echo_hashes
                 WHERE chat_id=? AND text_hash=? AND sent_at >= ?
+                  AND (expires_at = 0 OR expires_at >= ?)
                 LIMIT 1
                 """,
-                (chat_id, h, cutoff),
-            ).fetchone()
-            if row is not None:
-                return True
-            row = self._conn.execute(
-                """
-                SELECT 1 FROM sent_events
-                WHERE chat_id=? AND text_hash=? AND dry_run=0 AND sent_at >= ?
-                LIMIT 1
-                """,
-                (chat_id, h, cutoff),
+                (chat_id, h, cutoff, t),
             ).fetchone()
             return row is not None
 
@@ -432,6 +554,7 @@ class StateStore:
         status: str | None = None,
         reply_text: str | None = None,
         reason: str | None = None,
+        delay_plan: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         sets: list[str] = ["updated_at = ?"]
         params: list[Any] = [time.time()]
@@ -444,6 +567,9 @@ class StateStore:
         if reason is not None:
             sets.append("reason = ?")
             params.append(reason)
+        if delay_plan is not None:
+            sets.append("delay_plan_json = ?")
+            params.append(json.dumps(delay_plan, ensure_ascii=False))
         params.append(draft_id)
         with self._lock:
             self._conn.execute(f"UPDATE drafts SET {', '.join(sets)} WHERE id=?", params)

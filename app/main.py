@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 
 from app.api import router as api_router
-from app.config import load_config
+from app.config import load_config, validate_server_security
 from app.engine import AutoResponderEngine
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -38,6 +38,9 @@ def create_app(
             yield
             return
         cfg = load_config(cfg_file)
+        effective_host = (os.environ.get("WX_RESPONDER_HOST") or cfg.server.host).strip()
+        effective_tok = (os.environ.get("WX_RESPONDER_AUTH_TOKEN") or cfg.server.auth_token).strip()
+        validate_server_security(effective_host, effective_tok)
         eng = AutoResponderEngine(
             cfg,
             cfg_file,
@@ -102,6 +105,12 @@ def main() -> None:
     host = (os.environ.get("WX_RESPONDER_HOST") or cfg.server.host).strip()
     port_raw = (os.environ.get("WX_RESPONDER_PORT") or "").strip()
     port = int(port_raw) if port_raw.isdigit() else cfg.server.port
+    auth_token = (os.environ.get("WX_RESPONDER_AUTH_TOKEN") or cfg.server.auth_token).strip()
+    try:
+        validate_server_security(host, auth_token)
+    except ValueError as exc:
+        sys.stderr.write(f"[Error] {exc}\n")
+        raise SystemExit(1) from exc
     _preflight_bind(host, port)
     uvicorn.run(
         "app.main:app",
