@@ -70,7 +70,9 @@ def test_full_api_lifecycle(tmp_path: Path):
                 json={"reply_text": "已核对，这是修改后的回复", "send_immediately": True},
             )
             assert r_app.status_code == 200
-            time.sleep(0.7)
+            deadline = time.time() + 3.0
+            while time.time() < deadline and not rec.calls:
+                time.sleep(0.05)
             assert len(rec.calls) == 1
             assert rec.calls[0][1] == ["已核对，这是修改后的回复"]
 

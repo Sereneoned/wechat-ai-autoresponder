@@ -32,7 +32,16 @@ jobs:
           python -m pip install -r requirements.txt
 
       - name: Run full pytest suite
-        run: python -m pytest -v
+        shell: python
+        run: |
+          import subprocess, sys
+          p = subprocess.run([sys.executable, "-m", "pytest", "-v", "--tb=short"], capture_output=True, text=True)
+          sys.stdout.write(p.stdout)
+          sys.stderr.write(p.stderr)
+          if p.returncode != 0:
+              tail = "\n".join((p.stdout + "\n" + p.stderr).splitlines()[-35:]).replace("\n", "%0A")
+              print(f"::error title=pytest failure::{tail}")
+              sys.exit(p.returncode)
 
       - name: Verify macOS launcher script, native OS tools & live FastAPI server
         if: runner.os == 'macOS'

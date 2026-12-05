@@ -102,10 +102,10 @@ def test_debounce_merges_burst_into_single_draft_and_approval_sends(tmp_path: Pa
                     timestamp=time.time(),
                     source="local_db",
                 ),
-                custom_debounce_sec=0.18,
+                custom_debounce_sec=0.45,
             )
             assert r["accepted"] is True
-            time.sleep(0.04)
+            time.sleep(0.03)
 
         # Wait for debounce timer to flush
         deadline = time.time() + 3.0
@@ -123,14 +123,17 @@ def test_debounce_merges_burst_into_single_draft_and_approval_sends(tmp_path: Pa
         eng.approve_draft(drafts[0]["id"], edited_reply="当然可行，我发你详细说明。", send_immediately=True)
 
         deadline = time.time() + 3.0
-        while time.time() < deadline and not rec.calls:
+        updated = None
+        while time.time() < deadline:
+            updated = eng.store.get_draft(drafts[0]["id"])
+            if rec.calls and updated and updated["status"] == "sent":
+                break
             time.sleep(0.05)
 
         assert len(rec.calls) == 1
         assert rec.calls[0][0] == "Alex"
         assert rec.calls[0][1] == ["当然可行，我发你详细说明。"]
         assert rec.max_concurrent == 1
-        updated = eng.store.get_draft(drafts[0]["id"])
         assert updated is not None and updated["status"] == "sent"
     finally:
         eng.stop()
