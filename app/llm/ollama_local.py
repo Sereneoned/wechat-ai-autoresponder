@@ -26,7 +26,7 @@ RECOMMENDED_LOCAL_MODELS: list[dict[str, Any]] = [
         "size_label": "约 3.0 GB",
         "ram_req": "8 GB+ 内存",
         "badge": "最推荐",
-        "desc": "中文口语自然、人情味强、响应快，绝大多数 Windows 笔记本都能流畅跑。",
+        "desc": "中文口语自然、人情味强、响应快，绝大多数 Windows 与 Mac（Apple Silicon）电脑都能流畅跑。",
     },
     {
         "name": "qwen3:8b",
@@ -87,7 +87,13 @@ def find_ollama_executable() -> str | None:
             candidates.append(Path(prog_files) / "Ollama" / "ollama.exe")
         candidates.append(Path.home() / "AppData" / "Local" / "Programs" / "Ollama" / "ollama.exe")
     else:
-        candidates.extend([Path("/usr/local/bin/ollama"), Path("/opt/homebrew/bin/ollama")])
+        candidates.extend(
+            [
+                Path("/Applications/Ollama.app/Contents/Resources/ollama"),
+                Path("/usr/local/bin/ollama"),
+                Path("/opt/homebrew/bin/ollama"),
+            ]
+        )
     for path in candidates:
         if path.exists():
             return str(path)

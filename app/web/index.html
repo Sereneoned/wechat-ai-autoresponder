@@ -1257,7 +1257,7 @@
               <ul class="faq-list">
                 <li><strong>电脑开了代理软件会连不上吗？</strong> 不会！本系统访问 <code>127.0.0.1:11434</code> 时已强制绕过系统代理，避免 Clash/v2ray 导致 502 报错。</li>
                 <li><strong>第一条回复等了十几秒正常吗？</strong> 正常，首次需要把 3–5 GB 模型加载进内存；已默认开启 <code>10m</code> 内存保活，后续对话只需 2–5 秒。</li>
-                <li><strong>C 盘空间不够怎么办？</strong> 在 Windows 环境变量里新建 <code>OLLAMA_MODELS=D:\OllamaModels</code> 并重启 Ollama，模型就会改存到 D 盘。</li>
+                <li><strong>系统盘空间不够怎么办？</strong> Windows 可在环境变量新建 <code>OLLAMA_MODELS=D:\OllamaModels</code>；macOS 可在启动前设置 <code>export OLLAMA_MODELS=/Volumes/你的外置盘/OllamaModels</code> 并重启 Ollama。</li>
                 <li><strong>下载中断或太慢怎么办？</strong> Ollama 原生支持断点续传，重新点一次「一键下载」会从断点接着下；老电脑建议先试体积仅 1.9 GB 的 <code>qwen2.5:3b</code>。</li>
                 <li><strong>电脑风扇响或内存吃紧？</strong> 在上方把模型换成 <code>qwen3.5:4b</code> 或 <code>qwen2.5:3b</code>，并把上下文调为 <code>2048</code>、保活改为 <code>3m</code>。</li>
               </ul>
@@ -1587,13 +1587,17 @@ function humanizeListener(l) {
       : '读取正常：桌面红点监听已就绪';
   }
   if (l.mode === 'uia') {
-    return '提醒：请把电脑微信主窗口打开在桌面上（不要缩进托盘）';
+    if (l.detail && l.detail.includes('辅助功能')) {
+      return '提醒：' + l.detail;
+    }
+    return '提醒：请把电脑微信主窗口打开在桌面上（不要隐藏/最小化）';
   }
   return '读取未就绪：' + (l.detail || '请检查微信是否已登录');
 }
 
 function humanizeSender(s) {
   if (s.window_ready) return '发送窗口：微信已展开，随时可以安全发送';
+  if (s.detail && s.detail.includes('辅助功能')) return '发送窗口：' + s.detail;
   if (s.ok) return '发送窗口：已找到微信，正式发消息前把微信窗口点出来即可';
   return '发送窗口：未检测到电脑微信，请先打开并登录微信';
 }

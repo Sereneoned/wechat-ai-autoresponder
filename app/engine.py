@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import sys
 import threading
 import time
 from collections import defaultdict, deque
@@ -13,6 +14,7 @@ from app.config import AppConfig, deep_merge_config, save_config
 from app.delay_engine import DelayEngine
 from app.listeners.base import MessageListener
 from app.listeners.local_db_listener import LocalWeChatDBListener
+from app.listeners.macos_ax_listener import WeChatMacOSAXListener
 from app.listeners.uia_listener import WeChatUIAListener
 from app.llm.base import LLMProvider
 from app.llm.factory import build_llm_provider
@@ -20,6 +22,7 @@ from app.models import IncomingMessage, SendJob
 from app.rate_limiter import RateLimiter
 from app.sender.base import MessageSender
 from app.sender.dry_run import DryRunSender
+from app.sender.wechat_macos_sender import WeChatMacOSSender
 from app.sender.wechat_uia_sender import WeChatUIASender
 from app.storage import StateStore
 
@@ -50,9 +53,7 @@ class AutoResponderEngine:
         self.delay_engine = delay_engine or DelayEngine(config.delay)
         self.rate_limiter = rate_limiter or RateLimiter(config.rate_limit, self.store)
         self.llm: LLMProvider = llm_provider or build_llm_provider(config.llm, self.store)
-        self.real_sender: MessageSender = real_sender or WeChatUIASender(
-            config.sender, self.delay_engine
-        )
+        self.real_sender: MessageSender = real_sender or self._build_real_sender(config)
         self.dry_sender: MessageSender = dry_sender or DryRunSender()
         self.listener: MessageListener = listener or self._build_listener(config)
 
@@ -80,8 +81,18 @@ class AutoResponderEngine:
         if start_background_threads:
             self.start()
 
+    def _build_real_sender(self, cfg: AppConfig) -> MessageSender:
+        if sys.platform == "darwin":
+            return WeChatMacOSSender(cfg.sender, self.delay_engine)
+        return WeChatUIASender(cfg.sender, self.delay_engine)
+
     def _build_listener(self, cfg: AppConfig) -> MessageListener:
         if cfg.listener.mode == "uia":
+            if sys.platform == "darwin":
+                return WeChatMacOSAXListener(
+                    process_names=cfg.sender.process_names,
+                    ignore_history_on_start=cfg.listener.ignore_history_on_start,
+                )
             return WeChatUIAListener(
                 window_titles=cfg.sender.window_titles,
                 process_names=cfg.sender.process_names,
@@ -142,7 +153,7 @@ class AutoResponderEngine:
 
             self.delay_engine.update_config(new_cfg.delay)
             self.rate_limiter.update_config(new_cfg.rate_limit)
-            if isinstance(self.real_sender, WeChatUIASender):
+            if isinstance(self.real_sender, (WeChatUIASender, WeChatMacOSSender)):
                 self.real_sender.update_config(new_cfg.sender)
             self.llm = build_llm_provider(new_cfg.llm, self.store)
 
@@ -768,6 +779,8 @@ class AutoResponderEngine:
             llm_model = "mock-sandbox-v1"
 
         return {
+            "platform": sys.platform,
+            "platform_label": "macOS" if sys.platform == "darwin" else ("Windows" if sys.platform == "win32" else sys.platform),
             "uptime_sec": int(now - self._started_at),
             "mode": self.config.mode,
             "paused": self.config.paused,

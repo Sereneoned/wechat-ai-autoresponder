@@ -4,9 +4,10 @@
 
 # WeChat 4.x AI Auto-Responder
 
-**面向 Windows 微信 4.x（`Weixin.exe`）与旧版（`WeChat.exe`）的零 Hook、零协议破解 AI 智能辅助回复与草稿审批系统**
+**面向 Windows 与 macOS（Apple Silicon / Intel）微信 4.x（`Weixin.exe` / `WeChat.app`）与旧版的零 Hook、零协议破解 AI 智能辅助回复与草稿审批系统**
 
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-0EA5E9)](#四5-分钟快速上手)
 [![FastAPI](https://img.shields.io/badge/FastAPI-Web%20Console-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Zero-Hook](https://img.shields.io/badge/WeChat%204.x-Zero--Hook%20%2F%20No%20Protocol%20Crack-16A34A)](#一为什么做这个项目)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -29,11 +30,11 @@
 
 | 对比维度 | 云端 iPad 协议方案 | 传统内存 Hook / DLL 注入 | **本项目（零 Hook 桌面闭环）** |
 | :--- | :--- | :--- | :--- |
-| **微信 4.x（`Weixin.exe`）支持** | 依赖第三方逆向维护，易失效 | 极易随小版本升级崩溃 | **原生适配 `Weixin.exe` 与 `WeChat.exe`** |
-| **侵入性与风控特征** | 非官方协议接入，封号风险高 | 注入进程内存，风控极高 | **零 Hook、零协议破解**，完全模拟正常桌面操作 |
-| **防串台 / 防误发能力** | 依赖代码自行处理 | 容易并发抢焦点 | **PID 锁定 + UIA 标题强校验 + 输入框强定位**，校验失败立即中止 |
+| **微信 4.x 支持** | 依赖第三方逆向维护，易失效 | 极易随小版本升级崩溃 | **原生适配 Windows（`Weixin.exe` / `WeChat.exe`）与 macOS（`WeChat.app`）** |
+| **侵入性与风控特征** | 非官方协议接入，封号风险高 | 注入进程内存，风控极高 | **零 Hook、零协议破解**，Windows 走 UIA / macOS 走系统辅助功能（Accessibility） |
+| **防串台 / 防误发能力** | 依赖代码自行处理 | 容易并发抢焦点 | **标题栏强校验 + 剪贴板自动还原**，校验不匹配立即 `Esc` 中止 |
 | **防机器人互轰与人工接管** | 多数无内置保护 | 需自行二次开发 | **内置人工接管自动静音 + Ping-Pong 互轰熔断 + 敏感词强制转草稿** |
-| **适用运行环境** | Linux 云服务器 | Windows 桌面 | **专用常驻 Windows 电脑 / Windows 云桌面（需保持图形会话展开）** |
+| **适用运行环境** | Linux 云服务器 | Windows 桌面 | **专用常驻 Windows / Mac 电脑或图形会话云桌面（需保持微信主窗口展开）** |
 | **最佳实践定位** | 仅建议测试小号折腾 | 不建议主力号使用 | **草稿审批提效（默认）+ 白名单精准辅助** |
 
 ---
@@ -45,9 +46,11 @@
 - **`whitelist_auto`（白名单全自动）**：仅对明确加入白名单的好友、以及白名单群聊中命中触发词（如 `@我`、`AI助手`）的消息执行全自动回复；其余所有联系人一律静默忽略。
 - **`dry_run`（全链路安全演练）**：完整走完监听、防抖、频控、AI 推理、延迟与分段逻辑并写入审计日志，但**最后一步绝不触碰真实微信窗口和剪贴板**。
 
-### 2. 双消息监听适配器（配置一键切换）
-- **`local_db`（本机推荐）**：无缝复用本地微信 4.x 只读插件 [wechat-readonly-mcp](https://github.com/Sereneoned/wechat-readonly-mcp)（零修改原插件、绝不打印或暴露数据库密钥），增量轮询最新消息，并能**精准识别“主人自己手动发出的消息”**，瞬间触发该会话自动静音。
-- **`uia`（零数据库依赖 · 适合独立交付）**：纯 Windows UI Automation 扫描微信会话列表未读红点与 `[有人@我]` 标记，**无需任何本地数据库或密钥**，拷贝给其他 Windows 机器即可开箱运行。
+### 2. 双消息监听适配器（Windows & macOS 自动路由，配置一键切换）
+- **`local_db`（本机推荐）**：无缝复用本地微信 4.x 只读插件 [wechat-readonly-mcp](https://github.com/Sereneoned/wechat-readonly-mcp)（v1.2.0 起已同时支持 **Windows 与 macOS**；零修改原插件、绝不打印或暴露数据库密钥），增量轮询最新消息，并能**精准识别“主人自己手动发出的消息”**，瞬间触发该会话自动静音。
+- **`uia`（零数据库依赖 · 适合独立交付）**：
+  - **Windows**：通过 UI Automation 扫描微信会话列表未读红点与 `[有人@我]` 标记；
+  - **macOS**：自动切换为系统辅助功能（JXA / System Events Accessibility）扫描左侧会话列表与未读角标，**无需任何本地数据库或密钥**，开箱即用。
 
 ### 3. 四阶段拟人化随机延迟引擎（拒绝机械“秒回”）
 - **会话防抖聚合（Debounce）**：对方一口气连发“在吗 / 想问个事 / 怎么部署”时，系统动态等待 `4–9s`（总等待封顶 `18s`），合并成一条完整语境再请求 AI。
@@ -90,13 +93,13 @@
 
 ---
 
-## 四、5 分钟快速上手
+## 四、5 分钟快速上手（Windows & macOS）
 
 ### 环境要求
-- Windows 10 / 11（需运行微信桌面端 `Weixin.exe` 4.x 或 `WeChat.exe` 3.9）
-- Python `3.11+`
+- **Windows**：Windows 10 / 11 + 微信桌面端 `Weixin.exe` 4.x（或 `WeChat.exe` 3.9）+ Python `3.11+`
+- **macOS**：macOS 13+（Apple Silicon M 系列 / Intel 均支持）+ `WeChat.app` 4.x + Python `3.10+`
 
-### 方式 1：一键启动脚本（推荐）
+### 方式 1：Windows 一键启动（推荐）
 
 ```powershell
 git clone https://github.com/Sereneoned/wechat-ai-autoresponder.git
@@ -107,15 +110,42 @@ cd wechat-ai-autoresponder
 .\start.ps1
 ```
 
-脚本会自动创建虚拟环境 `.venv`、安装 `requirements.txt`、从 `config.example.yaml` 生成本地 `config.yaml`，并在服务端口就绪后自动打开 `http://127.0.0.1:8765`。
+### 方式 2：macOS 一键启动（推荐）
 
-### 方式 2：手动安装与启动
+```bash
+git clone https://github.com/Sereneoned/wechat-ai-autoresponder.git
+# 国内用户可用 Gitee 镜像：
+# git clone https://gitee.com/Sereneoned/wechat-ai-autoresponder.git
+
+cd wechat-ai-autoresponder
+chmod +x start_mac.sh
+./start_mac.sh
+```
+
+**macOS 首次使用一次性授权（零 Hook 安全前提）**：
+1. 打开 **「系统设置 → 隐私与安全性 → 辅助功能」**，勾选你用来启动脚本的终端（如 `Terminal` / `iTerm` / VS Code / Cursor）；
+2. 首次运行 `start_mac.sh` 时，若本机尚未安装 `wechat-readonly` 插件，会自动把 `listener.mode` 设为纯桌面扫描 `uia`（开箱即用，无需配置数据库）；
+3. 若希望在 macOS 上也开启**本地只读数据库监听 + 主人插话精准自动避让**，先安装 [wechat-readonly-mcp (v1.2.0+ macOS 版)](https://github.com/Sereneoned/wechat-readonly-mcp) 并运行一次 `sudo python3 scripts/macos_setup_keys.py`，再在控制台切回 `local_db` 即可；
+4. Apple Silicon（M1/M2/M3/M4）的统一内存跑本地 **Ollama 小模型**（如 `qwen3.5:4b` / `qwen3:8b`）体验极佳，控制台可直接一键检测、拉起并下载。
+
+脚本会自动创建虚拟环境 `.venv`、按平台安装 `requirements.txt`（macOS 自动跳过 Windows 专属依赖）、生成本地 `config.yaml`，并在服务就绪后自动打开 `http://127.0.0.1:8765`。
+
+### 方式 3：手动安装与启动
 
 ```powershell
+# Windows
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 Copy-Item config.example.yaml config.yaml
 .\.venv\Scripts\python.exe -m app.main
+```
+
+```bash
+# macOS
+python3 -m venv .venv
+.venv/bin/python3 -m pip install -r requirements.txt
+cp config.example.yaml config.yaml
+.venv/bin/python3 -m app.main
 ```
 
 ### 零风险体验三步走（推荐先演练再接真人）
@@ -150,35 +180,39 @@ wechat-ai-autoresponder/
 │   ├── rate_limiter.py            # L1-L4 滑动窗口频控与 4 大安全熔断器
 │   ├── storage.py                 # 线程安全 SQLite 持久化（WAL 模式 + 自动修剪）
 │   ├── listeners/
-│   │   ├── local_db_listener.py   # 适配器 A：复用本机 wechat-readonly 只读库
-│   │   └── uia_listener.py        # 适配器 B：纯 Windows UIA 红点与 @我 监听
+│   │   ├── local_db_listener.py   # 适配器 A：复用本机 wechat-readonly 只读库（Windows & macOS）
+│   │   ├── uia_listener.py        # 适配器 B (Windows)：纯 UIA 红点与 @我 监听
+│   │   └── macos_ax_listener.py   # 适配器 B (macOS)：纯 Accessibility (JXA) 红点与 @我 监听
 │   ├── llm/
 │   │   ├── base.py                # 统一接口 + <think>/<|think|> 思考标签双层清洗器
 │   │   ├── openai_compat.py       # 云端 API（DeepSeek / OpenAI / 硅基流动，本机自动绕过代理）
-│   │   ├── ollama_local.py        # 本地 Ollama 引擎（自动探测/启动/后台拉模/关闭慢思考）
+│   │   ├── ollama_local.py        # 本地 Ollama 引擎（Windows & macOS 自动探测/启动/拉模/关慢思考）
 │   │   ├── dify.py                # Dify Chat-Messages API（持久化 conversation_id）
 │   │   └── factory.py             # 提供商工厂 + 零费用本地 MockEchoProvider
 │   ├── sender/
-│   │   ├── wechat_uia_sender.py   # PID 绑定 + 标题强校验 + 输入框定位 + 剪贴板还原发送器
+│   │   ├── wechat_uia_sender.py   # Windows：PID 绑定 + UIA 标题强校验 + 输入框定位 + 剪贴板还原
+│   │   ├── wechat_macos_sender.py # macOS：Accessibility 标题强校验 + Cmd+F/Cmd+V + pbcopy 剪贴板还原
 │   │   └── dry_run.py             # Dry-Run 无侵入演练发送器
 │   └── web/
 │       └── index.html             # 单文件 Apple 液态玻璃零黑话控制台
 ├── docs/
 │   ├── LOCAL_MODEL_GUIDE.md       # 本地免费小模型（Ollama）保姆级安装与避坑教程
 │   └── images/                    # 封面图、架构图与控制台实拍
-├── tests/                         # 21 项端到端、本地模型清洗与边界单元测试
+├── tests/                         # 26 项端到端、macOS 适配、本地模型清洗与边界单元测试
 ├── config.example.yaml            # 完整注释的配置模板（无个人敏感路径/密钥）
-├── requirements.txt
-└── start.ps1                      # Windows 一键启动脚本（端口就绪后再开浏览器）
+├── requirements.txt               # 跨平台依赖（PEP 508 自动隔离 Windows 专属包）
+├── start.ps1                      # Windows 一键启动脚本（端口就绪后再开浏览器）
+└── start_mac.sh                   # macOS 一键启动脚本（自动配置 Mac 进程名与开箱默认）
 ```
 
 ### 运行测试
 
-```powershell
-.\.venv\Scripts\python.exe -m pytest -v
+```bash
+# Windows: .\.venv\Scripts\python.exe -m pytest -v
+# macOS:   .venv/bin/python3 -m pytest -v
 ```
 
-当前覆盖 17 项自动化测试，包含防抖合并、多段拆发回显防误静音、双次点击防重复发送、发送失败草稿自动回滚、LLM 推理期间人工接管拦截、4 级 SQLite 频控与 4 大熔断器、OpenAI/Dify 适配及 API 密钥脱敏保留。
+当前覆盖 26 项自动化测试，包含防抖合并、多段拆发回显防误静音、双次点击防重复发送、发送失败草稿自动回滚、LLM 推理期间人工接管拦截、4 级 SQLite 频控与 4 大熔断器、OpenAI/Ollama/Dify 适配、API 密钥脱敏保留，以及 macOS Accessibility 发送强校验、防串台中止、纯 AX 增量监听与平台自动路由测试。
 
 ---
 

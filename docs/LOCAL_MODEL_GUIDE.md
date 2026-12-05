@@ -20,7 +20,7 @@
 ## 二、 3 分钟安装 Ollama（附官方直链）
 
 ### 第 1 步：下载并安装 Ollama
-- **官方下载直链**：👉 **[https://ollama.com/download](https://ollama.com/download)**（支持 Windows / macOS / Linux，Windows 点击 *Download for Windows* 下载 `OllamaSetup.exe` 双击一路下一步即可）。
+- **官方下载直链**：👉 **[https://ollama.com/download](https://ollama.com/download)**（支持 Windows / macOS / Linux：Windows 点击 *Download for Windows* 安装 `OllamaSetup.exe`；macOS 点击 *Download for macOS* 拖进「应用程序」打开一次即可，Apple Silicon 芯片会自动走 Metal GPU 加速）。
 - **官方模型目录**：[https://ollama.com/library](https://ollama.com/library)
 
 ### 第 2 步：在控制台里一键启用（完全不用敲命令！）
@@ -70,12 +70,9 @@
 这是本地小模型的正常现象：第一次收到消息时，Ollama 需要把 3–5 GB 的模型文件从硬盘加载到内存/显存（约 5–15 秒）。  
 项目已默认设置 **`keep_alive: "10m"`**（模型常驻内存 10 分钟），并且自动把本地推理超时放宽到了 `120` 秒，因此**后续连续聊天通常只需 2–5 秒即可出字**，且系统会自动扣除这部分推理耗时再算拟人延迟。
 
-### 4. 我的 C 盘空间不多，怎么把 Ollama 模型改存到 D 盘？
-Ollama 默认把模型下载到 `C:\Users\<你的用户名>\.ollama\models`。想改到 D 盘只需两步：
-1. 在 Windows 搜索「编辑系统环境变量」→「环境变量」→ 用户变量中点击「新建」：
-   - 变量名：`OLLAMA_MODELS`
-   - 变量值：`D:\OllamaModels`（可自行指定路径）
-2. 完全退出右下角托盘里的 Ollama（或重启电脑），重新在控制台点「一键启动本地 Ollama」，之后下载的所有模型都会自动存到 D 盘。
+### 4. 系统盘空间不多，怎么把 Ollama 模型改存到其他盘？
+- **Windows**（默认在 `C:\Users\<用户名>\.ollama\models`）：在系统环境变量新建用户变量 `OLLAMA_MODELS=D:\OllamaModels`，完全退出右下角托盘里的 Ollama 后重新启动即可。
+- **macOS**（默认在 `~/.ollama/models`）：在终端或 `~/.zshrc` 中设置 `export OLLAMA_MODELS="/Volumes/你的外置盘/OllamaModels"`（若使用菜单栏 Ollama App 可执行 `launchctl setenv OLLAMA_MODELS "/Volumes/你的外置盘/OllamaModels"`），重启 Ollama 生效。
 
 ### 5. 模型下载太慢或者中途断网了怎么办？
 - Ollama 原生支持**断点续传**：如果中途断开或报错，直接在控制台再点一次「一键下载」即可从断点接着下，不会从零重来。

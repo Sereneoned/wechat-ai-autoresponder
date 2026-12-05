@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any, Literal
 
@@ -165,8 +166,14 @@ class LLMConfig(BaseModel):
     dify: DifyConfig = Field(default_factory=DifyConfig)
 
 
+def default_process_names() -> list[str]:
+    if sys.platform == "darwin":
+        return ["WeChat", "Weixin"]
+    return ["Weixin.exe", "WeChat.exe"]
+
+
 class SenderConfig(BaseModel):
-    process_names: list[str] = Field(default_factory=lambda: ["Weixin.exe", "WeChat.exe"])
+    process_names: list[str] = Field(default_factory=default_process_names)
     window_titles: list[str] = Field(default_factory=lambda: ["微信", "WeChat"])
     strict_title_verify: bool = True
     restore_clipboard: bool = True

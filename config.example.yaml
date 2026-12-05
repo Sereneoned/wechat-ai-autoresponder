@@ -129,12 +129,14 @@ llm:
     api_key: ""
     user_prefix: "wx_"
 
-# 桌面 UIA 发送器配置
+# 桌面发送器配置（Windows 走 UIA，macOS 自动走系统 Accessibility + pbcopy）
 sender:
-  # 目标进程名优先匹配微信 4.x (Weixin.exe)，兼容旧版 (WeChat.exe)
+  # Windows 默认匹配 Weixin.exe / WeChat.exe；macOS 自动匹配 WeChat / Weixin
   process_names:
     - "Weixin.exe"
     - "WeChat.exe"
+    - "WeChat"
+    - "Weixin"
   window_titles:
     - "微信"
     - "WeChat"
