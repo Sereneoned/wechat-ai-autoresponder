@@ -1,0 +1,146 @@
+name: Cross-Platform CI (macOS & Windows)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: ${{ matrix.os }} (Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+        python-version: ["3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies (verify PEP 508 platform markers)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Run full pytest suite
+        run: pytest -v
+
+      - name: Verify macOS launcher script, native OS tools & live FastAPI server
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 1. Verify start_mac.sh has LF line endings, executable bit, and valid bash syntax
+          test -x start_mac.sh
+          bash -n start_mac.sh
+          python3 -c 'raw = open("start_mac.sh", "rb").read(); assert b"\r\n" not in raw, "CRLF found in start_mac.sh"'
+
+          # 2. Verify native macOS pbcopy/pbpaste UTF-8 roundtrip, osascript JXA, and macOS adapters
+          python3 - <<'PY'
+          import sys, time, tempfile, subprocess
+          from pathlib import Path
+          import httpx
+
+          from app.config import AppConfig, SenderConfig, DelayConfig, save_config
+          from app.delay_engine import DelayEngine
+          from app.listeners.macos_ax_listener import WeChatMacOSAXListener
+          from app.sender import wechat_macos_sender as ms
+
+          assert sys.platform == "darwin"
+
+          # Native clipboard UTF-8 test
+          sample = "你好 macOS 微信测试 2026"
+          assert ms._pbcopy(sample) is True
+          assert ms._pbpaste() == sample
+
+          # Native osascript JXA runtime check
+          rc, out, err = ms._run_osascript('JSON.stringify({ok: true, platform: "darwin"})', lang="JavaScript")
+          assert rc == 0 and '"ok":true' in out.replace(" ", ""), f"JXA failed: rc={rc} out={out} err={err}"
+
+          # Probe macOS sender & listener cleanly (no WeChat running on CI runner)
+          sender = ms.WeChatMacOSSender(SenderConfig(), DelayEngine(DelayConfig()))
+          probe = sender.probe()
+          print("MACOS_SENDER_PROBE:", probe)
+          assert probe["sender"] == "wechat_macos_ax"
+          assert probe["ok"] is False  # WeChat.app is not running on headless CI runner
+
+          listener = WeChatMacOSAXListener()
+          listener.initialize()
+          health = listener.health()
+          print("MACOS_LISTENER_HEALTH:", health)
+          assert health["mode"] == "uia"
+
+          # Live FastAPI server smoke test on real macOS
+          with tempfile.TemporaryDirectory() as td:
+              cfg_path = Path(td) / "config.yaml"
+              cfg = AppConfig(mode="draft_approval")
+              cfg.listener.mode = "uia"
+              cfg.llm.provider = "mock_echo"
+              cfg.delay.active_hours_enabled = False
+              cfg.storage.db_path = str(Path(td) / "state.db")
+              cfg.server.port = 18765
+              save_config(cfg_path, cfg)
+
+              env = dict(**__import__("os").environ, WX_RESPONDER_CONFIG=str(cfg_path))
+              proc = subprocess.Popen(
+                  [sys.executable, "-m", "app.main"],
+                  env=env,
+                  stdout=subprocess.PIPE,
+                  stderr=subprocess.STDOUT,
+                  text=True,
+              )
+              try:
+                  base = "http://127.0.0.1:18765"
+                  ready = False
+                  for _ in range(30):
+                      try:
+                          r = httpx.get(f"{base}/api/status", timeout=2.0, trust_env=False)
+                          if r.status_code == 200:
+                              ready = True
+                              break
+                      except Exception:
+                          time.sleep(0.5)
+                  assert ready, "FastAPI server did not start on macOS"
+
+                  home = httpx.get(f"{base}/", timeout=5.0, trust_env=False)
+                  assert home.status_code == 200 and "WeChat 4.x AI" in home.text
+
+                  st = httpx.get(f"{base}/api/status", timeout=5.0, trust_env=False).json()
+                  print("MACOS_LIVE_STATUS:", {k: st[k] for k in ("platform", "platform_label", "mode", "llm_provider")})
+                  assert st["platform"] == "darwin"
+                  assert st["platform_label"] == "macOS"
+                  assert st["sender"]["sender"] == "wechat_macos_ax"
+
+                  # End-to-end sandbox incoming -> draft -> approve -> dry-run send on real macOS
+                  sim = httpx.post(
+                      f"{base}/api/simulate/incoming",
+                      json={"chat_id": "sim::mac", "chat_title": "Mac测试", "text": "你好，在吗", "immediate_flush": True},
+                      timeout=5.0,
+                      trust_env=False,
+                  ).json()
+                  assert sim["outcome"]["status"] == "draft_created"
+                  did = sim["outcome"]["draft"]["id"]
+                  app_res = httpx.post(
+                      f"{base}/api/drafts/{did}/approve",
+                      json={"send_immediately": True, "dry_run_override": True},
+                      timeout=5.0,
+                      trust_env=False,
+                  ).json()
+                  assert app_res["ok"] is True
+                  time.sleep(1.0)
+                  drafts = httpx.get(f"{base}/api/drafts", timeout=5.0, trust_env=False).json()["drafts"]
+                  assert any(d["id"] == did and d["status"] == "sent" for d in drafts)
+                  print("MACOS_AUTORESPONDER_LIVE_SMOKE_OK")
+              finally:
+                  proc.terminate()
+                  proc.wait(timeout=5)
+          PY
