@@ -68,9 +68,9 @@ def _make_engine(tmp_path: Path, *, mode: str = "draft_approval", sender: Record
     cfg.delay.debounce_max_sec = 0.2
     cfg.delay.debounce_max_total_sec = 0.5
     cfg.delay.think_min_sec = 0.05
-    cfg.delay.think_max_sec = 0.1
+    cfg.delay.think_max_sec = 0.5
     cfg.delay.type_min_sec = 0.05
-    cfg.delay.type_max_sec = 0.1
+    cfg.delay.type_max_sec = 0.5
     cfg.delay.global_gap_min_sec = 0.05
     cfg.delay.global_gap_max_sec = 0.08
     cfg.rate_limit.per_chat_cooldown_sec = 1
@@ -338,6 +338,230 @@ def test_post_llm_takeover_blocks_queueing(tmp_path: Path):
         assert res["outcome"]["status"] == "rate_limited"
         assert res["outcome"]["rule"] == "chat_muted"
         assert len(rec.calls) == 0
+    finally:
+        eng.stop()
+        eng.store.close()
+
+
+def test_multisegment_echo_preregistered_during_send_and_partial_failure_keeps_sent_echo(tmp_path: Path):
+    """P0-2: Bot echo hashes must be pre-registered BEFORE sender.send() so mid-send polling never false-mutes."""
+    mid_send_results: list[dict[str, Any]] = []
+    engine_ref: dict[str, AutoResponderEngine] = {}
+
+    class _SplitRaceSender(MessageSender):
+        name = "split_race"
+
+        def __init__(self, fail_second: bool = False) -> None:
+            self.fail_second = fail_second
+
+        def send(self, chat_title: str, segments: list[str], segment_gaps_sec: list[float]) -> SendResult:
+            # Simulate local_db background poll observing segment 1 while sender is still between seg 1 and seg 2!
+            eng = engine_ref["eng"]
+            mid_res = eng.ingest_message(
+                IncomingMessage(
+                    chat_id="wxid_alex",
+                    chat_title="Alex",
+                    sender="我",
+                    text=segments[0],
+                    timestamp=time.time(),
+                    is_self=True,
+                )
+            )
+            mid_send_results.append(mid_res)
+            if self.fail_second:
+                return SendResult(ok=False, detail="第2段发送中断", segments_sent=1)
+            return SendResult(ok=True, detail="ok", verified_title=chat_title, segments_sent=len(segments))
+
+        def probe(self) -> dict[str, Any]:
+            return {"ok": True, "sender": self.name, "detail": "ok"}
+
+    sender = _SplitRaceSender(fail_second=True)
+    eng, _ = _make_engine(tmp_path, mode="whitelist_auto", sender=sender)
+    engine_ref["eng"] = eng
+    try:
+        eng._enqueue_job(
+            chat_id="wxid_alex",
+            chat_title="Alex",
+            is_group=False,
+            incoming_text="讲讲细节",
+            reply_text="第一段正文\n第二段正文",
+            segments=["第一段正文", "第二段正文"],
+            segment_gaps_sec=[0.05],
+            wait_sec=0.02,
+            delay_plan={},
+            dry_run=False,
+            bypass_rate_limit=True,
+        )
+
+        deadline = time.time() + 3.0
+        while time.time() < deadline and not mid_send_results:
+            time.sleep(0.03)
+        time.sleep(0.1)
+
+        # Mid-send echo of segment 1 MUST be recognized as bot echo (zero false mute!)
+        assert len(mid_send_results) == 1
+        assert mid_send_results[0]["reason"] == "识别为机器人刚发出的回显消息"
+        assert eng.store.get_active_mute("wxid_alex") is None
+
+        # Even after partial failure (segments_sent=1), segment 1 echo stays recognized while unsent segment 2 is purged
+        assert eng.store.is_recent_bot_message("wxid_alex", "第一段正文") is True
+        assert eng.store.is_recent_bot_message("wxid_alex", "第二段正文") is False
+    finally:
+        eng.stop()
+        eng.store.close()
+
+
+def test_approved_draft_blocked_by_pause_and_post_approval_takeover(tmp_path: Path):
+    """P0-2: Emergency pause and post-approval human takeover MUST cancel delayed approved drafts."""
+    eng, rec = _make_engine(tmp_path, mode="draft_approval")
+    try:
+        # 1. Pause after approval must cancel execution and roll draft back to pending
+        r1 = eng.ingest_message(
+            IncomingMessage(chat_id="wxid_alex", chat_title="Alex", sender="Alex", text="测试急停", timestamp=time.time()),
+            immediate_flush=True,
+        )
+        d1 = r1["outcome"]["draft"]["id"]
+        eng.store.update_draft(d1, reply_text="准备发出的回复")
+        # Give draft a brief wait window, then pause before it fires
+        eng.approve_draft(d1, edited_reply="准备发出的回复", send_immediately=False)
+        eng.set_paused(True, reason="用户点击紧急暂停")
+
+        # Approving while paused must also be rejected immediately
+        r_blocked = eng.store.create_draft("wxid_alex", "Alex", False, "hi", "reply", "manual", {})
+        raised_pause = False
+        try:
+            eng.approve_draft(r_blocked["id"], send_immediately=True)
+        except ValueError:
+            raised_pause = True
+        assert raised_pause is True
+
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            cur = eng.store.get_draft(d1)
+            if cur and cur["status"] == "pending" and "紧急暂停" in cur["reason"]:
+                break
+            time.sleep(0.05)
+        cur1 = eng.store.get_draft(d1)
+        assert cur1 is not None and cur1["status"] == "pending"
+        assert len(rec.calls) == 0
+
+        # Resume and test #2: human takeover after approval purges _outbox and rolls draft back to pending
+        eng.set_paused(False, reason="恢复")
+        eng.approve_draft(d1, edited_reply="延迟发送中", send_immediately=False)
+        # Ensure wait is long enough by pushing ready_at slightly ahead, then simulate owner replying manually
+        with eng._outbox_cond:
+            for j in eng._outbox:
+                if j.draft_id == d1:
+                    j.ready_at = time.time() + 10.0
+
+        ht = eng.ingest_message(
+            IncomingMessage(chat_id="wxid_alex", chat_title="Alex", sender="我", text="我自己回啦", timestamp=time.time(), is_self=True)
+        )
+        assert ht["reason"] == "触发人工接管静音"
+        assert ht["cancelled_outbox"] >= 1
+        cur2 = eng.store.get_draft(d1)
+        assert cur2 is not None and cur2["status"] == "pending"
+        assert "人工接管" in cur2["reason"]
+        assert len(rec.calls) == 0
+    finally:
+        eng.stop()
+        eng.store.close()
+
+
+def test_group_trigger_empty_fail_closed_and_non_text_media_downgrades_to_draft(tmp_path: Path):
+    """P1-3: Empty group_trigger_keywords must Fail-Closed; non-text media must force human draft."""
+    eng, rec = _make_engine(tmp_path, mode="whitelist_auto")
+    try:
+        # Empty group triggers -> Fail-Closed (never auto-reply to group chatter)
+        eng.update_config({"listener": {"group_trigger_keywords": []}})
+        r_grp = eng.ingest_message(
+            IncomingMessage(chat_id="123@chatroom", chat_title="测试群", sender="张三", text="@我 在吗", timestamp=time.time(), is_group=True),
+            immediate_flush=True,
+        )
+        assert r_grp["accepted"] is False
+
+        # Non-text media (image / voice placeholder) -> MUST downgrade to human draft even in whitelist_auto!
+        r_img = eng.ingest_message(
+            IncomingMessage(
+                chat_id="wxid_alex",
+                chat_title="Alex",
+                sender="Alex",
+                text="[图片]",
+                timestamp=time.time(),
+                msg_type="image",
+            ),
+            immediate_flush=True,
+        )
+        assert r_img["accepted"] is True
+        assert r_img["outcome"]["status"] == "draft_created"
+        assert "非文本" in r_img["outcome"]["draft"]["reason"]
+
+        r_voice = eng.ingest_message(
+            IncomingMessage(
+                chat_id="wxid_alex",
+                chat_title="Alex",
+                sender="Alex",
+                text="[语音]",
+                timestamp=time.time(),
+                msg_type="text",
+            ),
+            immediate_flush=True,
+        )
+        assert r_voice["accepted"] is True
+        assert r_voice["outcome"]["status"] == "draft_created"
+        assert len(rec.calls) == 0
+    finally:
+        eng.stop()
+        eng.store.close()
+
+
+def test_clear_outbox_restart_recovery_reject_guard_and_probe_cache(tmp_path: Path):
+    """P1-4 + P1-2 + Extra Bug C: clear_outbox & restart recover approved drafts; reject guards status; probes cached."""
+    probe_calls = 0
+
+    class _CountingSender(RecordingSender):
+        def probe(self) -> dict[str, Any]:
+            nonlocal probe_calls
+            probe_calls += 1
+            return {"ok": True, "sender": self.name, "window_ready": True, "detail": "ok"}
+
+    eng, _ = _make_engine(tmp_path, mode="draft_approval", sender=_CountingSender())
+    try:
+        # 1. Probe caching: two consecutive status_snapshot() calls only probe once; force_probe / update_config invalidates
+        eng.status_snapshot()
+        eng.status_snapshot()
+        assert probe_calls == 1
+        eng.status_snapshot(force_probe=True)
+        assert probe_calls == 2
+        eng.update_config({"mode": "draft_approval"})
+        eng.status_snapshot()
+        assert probe_calls == 3
+
+        # 2. clear_outbox rolls approved draft back to pending
+        d = eng.store.create_draft("wxid_alex", "Alex", False, "hello", "reply", "test", {"effective_wait_sec": 30.0})
+        eng.approve_draft(d["id"], send_immediately=False)
+        assert eng.store.get_draft(d["id"])["status"] == "approved"
+
+        # Extra Bug C: reject_draft MUST reject an already-approved draft with ValueError!
+        raised_reject = False
+        try:
+            eng.reject_draft(d["id"])
+        except ValueError:
+            raised_reject = True
+        assert raised_reject is True
+
+        cleared = eng.clear_outbox()
+        assert cleared == 1
+        rolled = eng.store.get_draft(d["id"])
+        assert rolled is not None and rolled["status"] == "pending"
+        assert "清空" in rolled["reason"]
+
+        # 3. Orphaned 'approved' draft in SQLite is recovered back to 'pending' on engine restart
+        eng.store.update_draft(d["id"], status="approved")
+        eng.stop()
+        eng.start()
+        recovered = eng.store.get_draft(d["id"])
+        assert recovered is not None and recovered["status"] == "pending"
     finally:
         eng.stop()
         eng.store.close()

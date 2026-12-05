@@ -8,7 +8,8 @@ from typing import Any
 import httpx
 
 from app.config import DifyConfig
-from app.llm.base import LLMProvider, LLMReply, trim_reply
+from app.llm.base import LLMProvider, LLMReply, sanitize_chat_title, trim_reply
+from app.llm.ollama_local import is_local_url
 from app.storage import StateStore
 
 
@@ -53,7 +54,7 @@ class DifyProvider(LLMProvider):
         conv_key = f"dify_conv::{chat_id}"
         conversation_id = self.store.get_kv(conv_key, "") or ""
         payload: dict[str, Any] = {
-            "inputs": {"chat_title": chat_title},
+            "inputs": {"chat_title": sanitize_chat_title(chat_title)},
             "query": incoming_text,
             "response_mode": "blocking",
             "conversation_id": conversation_id,
@@ -62,7 +63,7 @@ class DifyProvider(LLMProvider):
 
         t0 = time.perf_counter()
         url = self._endpoint("/chat-messages")
-        with httpx.Client(timeout=self.timeout_sec) as client:
+        with httpx.Client(timeout=self.timeout_sec, trust_env=not is_local_url(url)) as client:
             resp = client.post(url, headers=self._headers(), json=payload)
             if resp.status_code == 404 and conversation_id:
                 # Stale conversation_id: retry fresh
@@ -95,7 +96,7 @@ class DifyProvider(LLMProvider):
             }
         url = self._endpoint("/parameters")
         try:
-            with httpx.Client(timeout=min(10.0, self.timeout_sec)) as client:
+            with httpx.Client(timeout=min(10.0, self.timeout_sec), trust_env=not is_local_url(url)) as client:
                 resp = client.get(url, headers=self._headers())
             if resp.status_code < 400:
                 return {

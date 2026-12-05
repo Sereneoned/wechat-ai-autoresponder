@@ -36,6 +36,7 @@ class WeChatUIAListener(MessageListener):
         self._seen_signatures: dict[str, str] = {}
         self._last_sessions: list[dict[str, Any]] = []
         self._last_error: str = ""
+        self._last_scan_ok: bool = False
         self._initialized = False
 
     def _wechat_pids(self) -> set[int]:
@@ -57,13 +58,17 @@ class WeChatUIAListener(MessageListener):
             return None
 
         target_pids = self._wechat_pids()
+        if not target_pids:
+            self._last_error = f"未检测到运行中的微信进程 ({', '.join(self.process_names)})"
+            return None
+
         root = auto.GetRootControl()
         for child in root.GetChildren():
             try:
                 name = (child.Name or "").strip()
                 cls = (child.ClassName or "").strip()
                 pid = int(getattr(child, "ProcessId", 0) or 0)
-                if target_pids and pid not in target_pids:
+                if pid not in target_pids:
                     continue
                 if name in self.window_titles or "WeChatMainWnd" in cls or "Qt51514QWindowIcon" in cls:
                     return child
@@ -72,68 +77,80 @@ class WeChatUIAListener(MessageListener):
         return None
 
     def _scan_session_items(self) -> list[dict[str, Any]]:
-        win = self._find_window()
-        if win is None:
-            self._last_error = "未检测到可见的微信主窗口（如微信最小化到托盘，纯 UIA 模式需保持窗口未最小化）"
+        self._last_scan_ok = False
+        try:
+            import uiautomation as auto  # type: ignore
+        except Exception as exc:
+            self._last_error = f"uiautomation 模块不可用: {exc}"
             return []
-        try:
-            rect = win.BoundingRectangle
-            if rect.width() <= 0 or rect.height() <= 0 or rect.left <= -10000:
-                self._last_error = "微信主窗口当前处于最小化状态，纯 UIA 监听需恢复窗口可见"
-                return []
-        except Exception:
-            pass
 
-        items: list[dict[str, Any]] = []
         try:
-            # Walk up to depth 5 looking for ListItem controls (works across WeChat 3.9 & 4.x Qt/UIA)
-            stack = [(win, 0)]
-            while stack and len(items) < 40:
-                ctrl, depth = stack.pop()
-                if depth > 6:
-                    continue
+            with auto.UIAutomationInitializerInThread():
+                win = self._find_window()
+                if win is None:
+                    if not self._last_error:
+                        self._last_error = "未检测到可见的微信主窗口（如微信最小化到托盘，纯 UIA 模式需保持窗口未最小化）"
+                    return []
                 try:
-                    ctype = ctrl.ControlTypeName
-                    cname = (ctrl.Name or "").strip()
+                    rect = win.BoundingRectangle
+                    if rect.width() <= 0 or rect.height() <= 0 or rect.left <= -10000:
+                        self._last_error = "微信主窗口当前处于最小化状态，纯 UIA 监听需恢复窗口可见"
+                        return []
                 except Exception:
-                    continue
-                if ctype == "ListItemControl" and cname:
-                    unread = 0
-                    m = _UNREAD_RE.search(cname)
-                    if m:
-                        unread = int(m.group(1) or m.group(2) or 1)
-                    lines = [ln.strip() for ln in cname.splitlines() if ln.strip()]
-                    title = lines[0] if lines else cname
-                    # Strip trailing unread badge wording from title
-                    title_clean = _UNREAD_RE.sub("", title).strip()
-                    preview = lines[-1] if len(lines) > 1 else ""
-                    is_group = ("[有人@我]" in cname) or bool(_GROUP_PREVIEW_RE.match(preview))
-                    items.append(
-                        {
-                            "chat_id": f"uia::{title_clean}",
-                            "name": title_clean,
-                            "is_group": is_group,
-                            "unread": unread,
-                            "last_message": preview[:200],
-                            "raw_name": cname,
-                        }
-                    )
-                    continue
-                try:
-                    children = ctrl.GetChildren()
-                    for ch in reversed(children):
-                        stack.append((ch, depth + 1))
-                except Exception:
-                    continue
-            self._last_error = ""
-            self._last_sessions = items
-            return items
+                    pass
+
+                items: list[dict[str, Any]] = []
+                # Walk up to depth 6 looking for ListItem controls (works across WeChat 3.9 & 4.x Qt/UIA)
+                stack = [(win, 0)]
+                while stack and len(items) < 40:
+                    ctrl, depth = stack.pop()
+                    if depth > 6:
+                        continue
+                    try:
+                        ctype = ctrl.ControlTypeName
+                        cname = (ctrl.Name or "").strip()
+                    except Exception:
+                        continue
+                    if ctype == "ListItemControl" and cname:
+                        unread = 0
+                        m = _UNREAD_RE.search(cname)
+                        if m:
+                            unread = int(m.group(1) or m.group(2) or 1)
+                        lines = [ln.strip() for ln in cname.splitlines() if ln.strip()]
+                        title = lines[0] if lines else cname
+                        # Strip trailing unread badge wording from title
+                        title_clean = _UNREAD_RE.sub("", title).strip()
+                        preview = lines[-1] if len(lines) > 1 else ""
+                        is_group = ("[有人@我]" in cname) or bool(_GROUP_PREVIEW_RE.match(preview))
+                        items.append(
+                            {
+                                "chat_id": f"uia::{title_clean}",
+                                "name": title_clean,
+                                "is_group": is_group,
+                                "unread": unread,
+                                "last_message": preview[:200],
+                                "raw_name": cname,
+                            }
+                        )
+                        continue
+                    try:
+                        children = ctrl.GetChildren()
+                        for ch in reversed(children):
+                            stack.append((ch, depth + 1))
+                    except Exception:
+                        continue
+                self._last_error = ""
+                self._last_scan_ok = True
+                self._last_sessions = items
+                return items
         except Exception as exc:
             self._last_error = f"扫描微信 UIA 会话列表异常: {exc}"
             return []
 
     def initialize(self) -> None:
         items = self._scan_session_items()
+        if not self._last_scan_ok:
+            return
         if self.ignore_history_on_start:
             for item in items:
                 sig = hashlib.sha1(item["raw_name"].encode("utf-8")).hexdigest()
@@ -145,6 +162,8 @@ class WeChatUIAListener(MessageListener):
             self.initialize()
             return []
         items = self._scan_session_items()
+        if not self._last_scan_ok:
+            return []
         events: list[IncomingMessage] = []
         now = time.time()
         for item in items:
@@ -152,8 +171,6 @@ class WeChatUIAListener(MessageListener):
             sig = hashlib.sha1(item["raw_name"].encode("utf-8")).hexdigest()
             prev = self._seen_signatures.get(cid)
             self._seen_signatures[cid] = sig
-            if prev is None and self.ignore_history_on_start:
-                continue
             if prev == sig:
                 continue
             if item["unread"] <= 0:
@@ -193,7 +210,14 @@ class WeChatUIAListener(MessageListener):
         return out[:limit]
 
     def health(self) -> dict[str, Any]:
-        win = self._find_window()
+        try:
+            import uiautomation as auto  # type: ignore
+
+            with auto.UIAutomationInitializerInThread():
+                win = self._find_window()
+        except Exception as exc:
+            self._last_error = f"UIA 监听探针异常: {exc}"
+            win = None
         if win is None:
             return {
                 "ok": False,

@@ -80,8 +80,8 @@ def _eng(request: Request) -> AutoResponderEngine:
 
 
 @router.get("/status")
-def get_status(request: Request) -> dict[str, Any]:
-    return _eng(request).status_snapshot()
+def get_status(request: Request, force: bool = False) -> dict[str, Any]:
+    return _eng(request).status_snapshot(force_probe=force)
 
 
 @router.get("/config")
@@ -151,6 +151,8 @@ def reject_draft(draft_id: int, request: Request) -> dict[str, Any]:
         return {"ok": True, "draft": draft}
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/mutes")

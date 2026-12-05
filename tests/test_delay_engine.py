@@ -63,10 +63,16 @@ def test_long_reply_splits_into_at_most_two_segments():
 
 def test_active_hours_normal_and_cross_midnight():
     eng_day = DelayEngine(DelayConfig(active_hours_enabled=True, active_start_hour=8, active_end_hour=23))
+    assert eng_day.is_within_active_hours(dt.datetime(2026, 12, 4, 8, 0)) is True
     assert eng_day.is_within_active_hours(dt.datetime(2026, 12, 4, 12, 0)) is True
+    assert eng_day.is_within_active_hours(dt.datetime(2026, 12, 4, 22, 59)) is True
+    # Half-open [8, 23): 23:00-07:59 is quiet
+    assert eng_day.is_within_active_hours(dt.datetime(2026, 12, 4, 23, 0)) is False
     assert eng_day.is_within_active_hours(dt.datetime(2026, 12, 4, 3, 0)) is False
 
     eng_night = DelayEngine(DelayConfig(active_hours_enabled=True, active_start_hour=22, active_end_hour=6))
+    assert eng_night.is_within_active_hours(dt.datetime(2026, 12, 4, 22, 0)) is True
     assert eng_night.is_within_active_hours(dt.datetime(2026, 12, 4, 23, 30)) is True
-    assert eng_night.is_within_active_hours(dt.datetime(2026, 12, 4, 2, 0)) is True
+    assert eng_night.is_within_active_hours(dt.datetime(2026, 12, 4, 5, 59)) is True
+    assert eng_night.is_within_active_hours(dt.datetime(2026, 12, 4, 6, 0)) is False
     assert eng_night.is_within_active_hours(dt.datetime(2026, 12, 4, 15, 0)) is False

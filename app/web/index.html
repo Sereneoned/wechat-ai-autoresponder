@@ -1119,7 +1119,10 @@
           </div>
           <div class="field" style="margin-top:12px">
             <label>群聊触发词（群里包含这些词才理会，逗号隔开）</label>
-            <input id="cfgGroupTriggers" type="text" />
+            <input id="cfgGroupTriggers" type="text" placeholder="例如：@你的群昵称, @我" />
+            <div style="font-size:11.5px;color:var(--muted);margin-top:6px;line-height:1.55">
+              安全提醒：留空时默认<strong>不响应任何群聊</strong>（防刷屏）。若使用「本机只读数据库模式」，群里实际存的是 <code>@你的微信群昵称</code>，建议把你的群昵称一起填进来。
+            </div>
           </div>
           <div class="row-actions">
             <button class="btn btn-primary" onclick="saveFilterConfig()">保存设置</button>
@@ -1367,6 +1370,10 @@
             <label>wechat-readonly 只读模块目录（留空自动查找）</label>
             <input id="l_plugin_dir" type="text" placeholder="留空自动探测本机默认插件路径" />
           </div>
+          <div class="field" style="margin-top:12px">
+            <label>发送后停靠焦点到安全会话（纯桌面红点模式防第 2 轮无红点，可选）</label>
+            <input id="s_park_chat" type="text" placeholder="留空不切换；纯 UIA/AX 模式可填：文件传输助手" />
+          </div>
         </details>
       </div>
     </div>
@@ -1612,8 +1619,8 @@ function openTab(name) {
   if (name === 'sandbox') loadLogs().catch(() => {});
 }
 
-async function refreshStatus() {
-  const s = await api('/api/status');
+async function refreshStatus(forceProbe = false) {
+  const s = await api(forceProbe ? '/api/status?force=true' : '/api/status');
   const badge = document.getElementById('statusBadge');
   const statusText = document.getElementById('statusText');
   badge.classList.toggle('paused', !!s.paused);
@@ -1893,6 +1900,8 @@ async function loadConfig() {
   document.getElementById('l_plugin_dir').value = c.listener.readonly_plugin_dir;
   document.getElementById('s_verify').value = String(c.sender.strict_title_verify);
   document.getElementById('s_clip').value = String(c.sender.restore_clipboard);
+  const parkEl = document.getElementById('s_park_chat');
+  if (parkEl) parkEl.value = c.sender.park_after_send_chat || '';
 }
 
 function selectProvider(provider, triggerDetect = true) {
@@ -2240,6 +2249,7 @@ async function saveModelAndListener(silent = false) {
       sender: {
         strict_title_verify: document.getElementById('s_verify').value === 'true',
         restore_clipboard: document.getElementById('s_clip').value === 'true',
+        park_after_send_chat: (document.getElementById('s_park_chat')?.value || '').trim(),
       }
     })
   });
@@ -2353,18 +2363,35 @@ async function loadLogs() {
 
 async function refreshAll(toast = false) {
   try {
-    await Promise.all([refreshStatus(), loadDrafts(toast), loadLogs()]);
+    await Promise.all([refreshStatus(!!toast), loadDrafts(toast), loadLogs()]);
     if (toast) showToast('页面状态已更新');
   } catch (e) { console.error(e); }
 }
 
+let pollInFlight = false;
+async function pollTick() {
+  if (document.hidden || pollInFlight) return;
+  pollInFlight = true;
+  try {
+    await Promise.all([
+      refreshStatus(false).catch(() => {}),
+      loadDrafts(false).catch(() => {}),
+    ]);
+  } finally {
+    pollInFlight = false;
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    pollTick().catch(() => {});
+  }
+});
+
 (async () => {
   await loadConfig();
   await refreshAll(true);
-  setInterval(() => {
-    refreshStatus().catch(() => {});
-    loadDrafts(false).catch(() => {});
-  }, 2500);
+  setInterval(() => { pollTick().catch(() => {}); }, 2500);
 })();
 </script>
 </body>

@@ -38,6 +38,8 @@ def test_macos_sender_happy_path_and_clipboard_restore():
     def fake_osascript(script: str, *, lang: str = "AppleScript", timeout: float = 8.0):
         scripts.append((lang, script))
         if lang.lower() in ("javascript", "jxa"):
+            if "AXTextArea" in script and "focused" in script:
+                return 0, json.dumps({"ok": True, "focused": True, "role": "AXTextArea"}), ""
             return (
                 0,
                 json.dumps(
@@ -67,8 +69,147 @@ def test_macos_sender_happy_path_and_clipboard_restore():
     assert res.verified_title == "产品讨论群 (12)"
     # Search target -> seg 1 -> seg 2 -> original clipboard restored!
     assert copied == ["产品讨论群", "第一段你好", "第二段补充", "USER_ORIGINAL_CLIPBOARD"]
-    # Verify Cmd+F search shortcut was issued
+    # Verify Cmd+F search shortcut and input-focus JXA check were both issued
     assert any('keystroke "f" using {command down}' in sc for _, sc in scripts)
+    assert any("AXTextArea" in sc and "focused" in sc for lang, sc in scripts if lang == "JavaScript")
+
+
+def test_macos_sender_rejects_substring_title_and_unfocused_input():
+    cfg = SenderConfig(process_names=["WeChat"], strict_title_verify=True, restore_clipboard=True)
+    sender = WeChatMacOSSender(cfg, _fast_delay())
+
+    # 1. Substring contact names ("张三丰", "张三项目群") MUST NOT match target "张三"
+    assert mac_sender_mod._title_matches("张三", "张三") is True
+    assert mac_sender_mod._title_matches("张三 (12)", "张三") is True
+    assert mac_sender_mod._title_matches("张三（5）", "张三") is True
+    assert mac_sender_mod._title_matches("张三丰", "张三") is False
+    assert mac_sender_mod._title_matches("张三项目群", "张三") is False
+
+    copied: list[str] = []
+    scripts: list[str] = []
+
+    def fake_osascript_substring(script: str, *, lang: str = "AppleScript", timeout: float = 8.0):
+        scripts.append(script)
+        if lang.lower() in ("javascript", "jxa"):
+            return 0, json.dumps({"ok": True, "window_ready": True, "minimized": False, "header_candidates": ["张三丰"]}), ""
+        return 0, "", ""
+
+    with (
+        mock.patch.object(mac_sender_mod.sys, "platform", "darwin"),
+        mock.patch.object(sender, "_find_running_processes", return_value=[{"pid": 100, "name": "WeChat", "exe": ""}]),
+        mock.patch.object(mac_sender_mod, "_pbpaste", return_value="ORIG"),
+        mock.patch.object(mac_sender_mod, "_pbcopy", side_effect=lambda s: (copied.append(s) or True)),
+        mock.patch.object(mac_sender_mod, "_run_osascript", side_effect=fake_osascript_substring),
+    ):
+        res_sub = sender.send("张三", ["发给张三的私密消息"], [])
+
+    assert res_sub.ok is False
+    assert "标题强校验未通过" in res_sub.detail
+    assert "发给张三的私密消息" not in copied
+    assert copied[-1] == "ORIG"
+
+    # 2. Title matches "张三", but input box cannot be focused -> abort + Escape without pasting!
+    copied2: list[str] = []
+    scripts2: list[str] = []
+
+    def fake_osascript_no_input(script: str, *, lang: str = "AppleScript", timeout: float = 8.0):
+        scripts2.append(script)
+        if lang.lower() in ("javascript", "jxa"):
+            if "AXTextArea" in script and "focused" in script:
+                return 0, json.dumps({"ok": True, "focused": False, "reason": "input_not_found"}), ""
+            return 0, json.dumps({"ok": True, "window_ready": True, "minimized": False, "header_candidates": ["张三"]}), ""
+        return 0, "", ""
+
+    with (
+        mock.patch.object(mac_sender_mod.sys, "platform", "darwin"),
+        mock.patch.object(sender, "_find_running_processes", return_value=[{"pid": 100, "name": "WeChat", "exe": ""}]),
+        mock.patch.object(mac_sender_mod, "_pbpaste", return_value="ORIG2"),
+        mock.patch.object(mac_sender_mod, "_pbcopy", side_effect=lambda s: (copied2.append(s) or True)),
+        mock.patch.object(mac_sender_mod, "_run_osascript", side_effect=fake_osascript_no_input),
+    ):
+        res_no_inp = sender.send("张三", ["不要盲贴"], [])
+
+    assert res_no_inp.ok is False
+    assert "输入框" in res_no_inp.detail
+    assert any("key code 53" in sc for sc in scripts2)
+    assert "不要盲贴" not in copied2
+    assert copied2[-1] == "ORIG2"
+
+
+def test_macos_probe_uses_light_script_and_pbcopy_passes_utf8_env():
+    sender = WeChatMacOSSender(SenderConfig(), _fast_delay())
+    captured_scripts: list[str] = []
+
+    def fake_probe_osascript(script: str, *, lang: str = "AppleScript", timeout: float = 8.0):
+        captured_scripts.append(script)
+        return 0, json.dumps({"ok": True, "window_ready": True, "minimized": False, "window_title": "微信"}), ""
+
+    with (
+        mock.patch.object(mac_sender_mod.sys, "platform", "darwin"),
+        mock.patch.object(sender, "_find_running_processes", return_value=[{"pid": 88, "name": "WeChat", "exe": ""}]),
+        mock.patch.object(mac_sender_mod, "_run_osascript", side_effect=fake_probe_osascript),
+    ):
+        p = sender.probe()
+
+    assert p["ok"] is True
+    assert p["window_ready"] is True
+    assert len(captured_scripts) == 1
+    assert "entireContents" not in captured_scripts[0]
+
+    # Header script must also exclude AXTextField / AXTextArea and tighten maxY to 90 / 0.14
+    header_script = mac_sender_mod._jxa_probe_and_header_script("WeChat")
+    assert "AXTextField" not in header_script
+    assert "AXTextArea" not in header_script
+    assert "Math.min(90" in header_script
+
+    # _pbcopy and _pbpaste must pass UTF-8 locale env vars
+    seen_envs: list[dict[str, str]] = []
+
+    def fake_subproc_run(cmd, **kwargs):
+        seen_envs.append(kwargs.get("env") or {})
+        m = mock.MagicMock()
+        m.returncode = 0
+        m.stdout = "中文内容"
+        return m
+
+    with mock.patch.object(mac_sender_mod.subprocess, "run", side_effect=fake_subproc_run):
+        assert mac_sender_mod._pbcopy("测试中文") is True
+        assert mac_sender_mod._pbpaste() == "中文内容"
+
+    assert len(seen_envs) == 2
+    for env in seen_envs:
+        assert env.get("LANG") == "en_US.UTF-8"
+        assert env.get("LC_ALL") == "en_US.UTF-8"
+
+
+def test_macos_sender_optional_park_after_send_chat():
+    cfg = SenderConfig(
+        process_names=["WeChat"],
+        strict_title_verify=True,
+        restore_clipboard=True,
+        park_after_send_chat="文件传输助手",
+    )
+    sender = WeChatMacOSSender(cfg, _fast_delay())
+    copied: list[str] = []
+
+    def fake_osascript(script: str, *, lang: str = "AppleScript", timeout: float = 8.0):
+        if lang.lower() in ("javascript", "jxa"):
+            if "AXTextArea" in script and "focused" in script:
+                return 0, json.dumps({"ok": True, "focused": True}), ""
+            return 0, json.dumps({"ok": True, "window_ready": True, "minimized": False, "header_candidates": ["Alex"]}), ""
+        return 0, "", ""
+
+    with (
+        mock.patch.object(mac_sender_mod.sys, "platform", "darwin"),
+        mock.patch.object(sender, "_find_running_processes", return_value=[{"pid": 1, "name": "WeChat", "exe": ""}]),
+        mock.patch.object(mac_sender_mod, "_pbpaste", return_value="USER_CLIP"),
+        mock.patch.object(mac_sender_mod, "_pbcopy", side_effect=lambda s: (copied.append(s) or True)),
+        mock.patch.object(mac_sender_mod, "_run_osascript", side_effect=fake_osascript),
+    ):
+        res = sender.send("Alex", ["好的收到"], [])
+
+    assert res.ok is True
+    assert copied == ["Alex", "好的收到", "文件传输助手", "USER_CLIP"]
 
 
 def test_macos_sender_aborts_and_escapes_on_title_mismatch():
@@ -168,6 +309,41 @@ def test_macos_ax_listener_incremental_polling_and_group_at_detection():
         # Third poll with unchanged items produces zero duplicates
         assert listener.poll() == []
         assert listener.health()["ok"] is True
+
+
+def test_macos_ax_listener_defers_init_on_failure_and_emits_new_offscreen_unread():
+    listener = WeChatMacOSAXListener(ignore_history_on_start=True)
+
+    failed_scan = {"ok": False, "reason": "window_hidden", "items": []}
+    init_scan = {
+        "ok": True,
+        "items": [{"raw": "Alex\n旧消息", "parts": ["Alex", "旧消息"]}],
+    }
+    new_offscreen_scan = {
+        "ok": True,
+        "items": [
+            {"raw": "新浮现好友\n1条新消息\n刚给你发了条消息", "parts": ["新浮现好友", "1条新消息", "刚给你发了条消息"]},
+            {"raw": "Alex\n旧消息", "parts": ["Alex", "旧消息"]},
+        ],
+    }
+
+    with (
+        mock.patch.object(listener, "_find_process_name", return_value="WeChat"),
+        mock.patch.object(listener, "_run_jxa_scan", side_effect=[failed_scan, init_scan, new_offscreen_scan]),
+    ):
+        # Startup scan fails while window hidden -> must NOT mark initialized!
+        listener.initialize()
+        assert listener._initialized is False
+
+        # First poll after window opens initializes baseline without replaying old history
+        assert listener.poll() == []
+        assert listener._initialized is True
+
+        # Next poll sees a previously off-screen contact bump to top with unread > 0 -> MUST emit!
+        events = listener.poll()
+        assert len(events) == 1
+        assert events[0].chat_title == "新浮现好友"
+        assert "刚给你发了条消息" in events[0].text
 
 
 def test_engine_routes_to_macos_adapters_on_darwin(tmp_path: Path):

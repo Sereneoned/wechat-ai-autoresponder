@@ -21,7 +21,8 @@ listener:
   # 留空则自动探测 ~/.gemini/config/plugins/wechat-readonly/server；若使用 uia 模式则无需此目录
   readonly_plugin_dir: ""
   ignore_history_on_start: true
-  # 群聊触发前缀/名字（例如 ["AI助手", "@我"]），当群消息包含任意一项时触发
+  # 群聊触发前缀/名字（例如 ["@我的群昵称", "@我", "AI助手"]），当群消息包含任意一项时触发
+  # 注意：留空表示关闭所有群聊触发（安全 Fail-Closed）；local_db 模式下群消息存的是 @你的群昵称，建议把群昵称也填上
   group_trigger_keywords:
     - "@我"
   # 仅处理这些白名单会话（填 chat_id、备注名或群名均可；留空时仅允许模拟器演练，防误发）
@@ -145,6 +146,9 @@ sender:
   restore_clipboard: true
   # 发送后是否允许重新最小化（false 则保持窗口原状）
   restore_minimized_after_send: false
+  # 可选：发送完成后把微信窗口焦点停靠到安全黑名单会话（如 "文件传输助手"），
+  # 便于纯桌面红点扫描(uia)模式下同一好友第 2 轮来信也能正常出现未读角标；留空则保持停留在原会话
+  park_after_send_chat: ""
 
 storage:
   db_path: "data/state.db"

@@ -105,6 +105,7 @@ class WeChatMacOSAXListener(MessageListener):
         self._seen_signatures: dict[str, str] = {}
         self._last_sessions: list[dict[str, Any]] = []
         self._last_error: str = ""
+        self._last_scan_ok: bool = False
         self._initialized = False
 
     def _effective_process_names(self) -> list[str]:
@@ -205,6 +206,7 @@ class WeChatMacOSAXListener(MessageListener):
         return parsed
 
     def _scan_session_items(self) -> list[dict[str, Any]]:
+        self._last_scan_ok = False
         pname = self._find_process_name()
         if not pname:
             self._last_error = "未检测到运行中的 macOS 微信（WeChat.app），请先打开并登录微信"
@@ -221,11 +223,14 @@ class WeChatMacOSAXListener(MessageListener):
             return []
         items = self.parse_raw_session_items(res.get("items") or [])
         self._last_error = ""
+        self._last_scan_ok = True
         self._last_sessions = items
         return items
 
     def initialize(self) -> None:
         items = self._scan_session_items()
+        if not self._last_scan_ok:
+            return
         if self.ignore_history_on_start:
             for item in items:
                 sig = hashlib.sha1(item["raw_name"].encode("utf-8")).hexdigest()
@@ -237,6 +242,8 @@ class WeChatMacOSAXListener(MessageListener):
             self.initialize()
             return []
         items = self._scan_session_items()
+        if not self._last_scan_ok:
+            return []
         events: list[IncomingMessage] = []
         now = time.time()
         for item in items:
@@ -244,8 +251,6 @@ class WeChatMacOSAXListener(MessageListener):
             sig = hashlib.sha1(item["raw_name"].encode("utf-8")).hexdigest()
             prev = self._seen_signatures.get(cid)
             self._seen_signatures[cid] = sig
-            if prev is None and self.ignore_history_on_start:
-                continue
             if prev == sig:
                 continue
             if item["unread"] <= 0:

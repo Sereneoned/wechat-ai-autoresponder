@@ -64,6 +64,16 @@ def strip_thinking_tags(text: str) -> str:
     return cleaned.strip()
 
 
+def sanitize_chat_title(chat_title: str, max_len: int = 40) -> str:
+    """Strip newlines/control chars and bound length so untrusted group names cannot inject system instructions."""
+    cleaned = re.sub(r"[\r\n\t\x00-\x1f\x7f]+", " ", chat_title or "")
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    cleaned = cleaned.replace("```", "").replace("「", "").replace("」", "")
+    if len(cleaned) > max_len:
+        cleaned = cleaned[:max_len].rstrip() + "…"
+    return cleaned or "好友"
+
+
 def trim_reply(text: str, max_chars: int) -> str:
     cleaned = strip_thinking_tags(text)
     if max_chars > 0 and len(cleaned) > max_chars:

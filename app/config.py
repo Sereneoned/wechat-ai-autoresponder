@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 
 class ServerConfig(BaseModel):
@@ -178,6 +178,7 @@ class SenderConfig(BaseModel):
     strict_title_verify: bool = True
     restore_clipboard: bool = True
     restore_minimized_after_send: bool = False
+    park_after_send_chat: str = ""
 
 
 class StorageConfig(BaseModel):
@@ -194,6 +195,8 @@ class AppConfig(BaseModel):
     llm: LLMConfig = Field(default_factory=LLMConfig)
     sender: SenderConfig = Field(default_factory=SenderConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
+    # Tracks LLM sections whose api_key came from environment variables so save_config() never leaks them to disk.
+    _env_secret_sections: set[str] = PrivateAttr(default_factory=set)
 
     def masked_dict(self) -> dict[str, Any]:
         """Return config dict with API keys masked for safe UI display."""
@@ -201,6 +204,9 @@ class AppConfig(BaseModel):
         for section in ("openai_compat", "dify"):
             key = data["llm"][section].get("api_key", "")
             data["llm"][section]["api_key_configured"] = bool(key)
+            data["llm"][section]["api_key_source"] = (
+                "env" if section in self._env_secret_sections else ("config" if key else "none")
+            )
             data["llm"][section]["api_key"] = _mask_secret(key)
         return data
 
@@ -210,23 +216,44 @@ def _mask_secret(secret: str) -> str:
         return ""
     if len(secret) <= 8:
         return "*" * len(secret)
-    return f"{secret[:4]}{'*' * (len(secret) - 8)}{secret[-4:]}"
+    # Always emit at least 4 asterisks so _is_masked() recognizes 9-11 char keys cleanly
+    return f"{secret[:4]}****{secret[-4:]}"
 
 
 def _is_masked(val: str) -> bool:
     return bool(val) and ("****" in val or set(val) == {"*"})
 
 
+def _apply_env_secrets(cfg: AppConfig) -> AppConfig:
+    """Populate empty API keys from environment variables without persisting them to disk."""
+    env_oai = os.environ.get("WX_OPENAI_API_KEY") or os.environ.get("OPENAI_API_KEY")
+    if env_oai and not cfg.llm.openai_compat.api_key:
+        cfg.llm.openai_compat.api_key = env_oai
+        cfg._env_secret_sections.add("openai_compat")
+    env_dify = os.environ.get("WX_DIFY_API_KEY") or os.environ.get("DIFY_API_KEY")
+    if env_dify and not cfg.llm.dify.api_key:
+        cfg.llm.dify.api_key = env_dify
+        cfg._env_secret_sections.add("dify")
+    return cfg
+
+
 def deep_merge_config(current: AppConfig, patch: dict[str, Any]) -> AppConfig:
-    """Merge a partial update dictionary into AppConfig, preserving masked keys."""
+    """Merge a partial update dictionary into AppConfig, preserving masked & env-sourced keys."""
     base = current.model_dump()
+    env_sections = set(current._env_secret_sections)
 
     def _merge(dst: dict[str, Any], src: dict[str, Any], parent_key: str = "") -> None:
         for k, v in src.items():
-            if k == "api_key_configured":
+            if k in ("api_key_configured", "api_key_source"):
                 continue
-            if k == "api_key" and isinstance(v, str) and _is_masked(v):
-                # Keep existing unmasked key if frontend sent back masked placeholder
+            if k == "api_key" and isinstance(v, str):
+                if _is_masked(v):
+                    # Keep existing unmasked key and its env-source provenance if frontend sent back masked placeholder
+                    continue
+                if parent_key in ("openai_compat", "dify"):
+                    # User explicitly entered or cleared a key -> no longer env-only
+                    env_sections.discard(parent_key)
+                dst[k] = v
                 continue
             if isinstance(v, dict) and isinstance(dst.get(k), dict):
                 _merge(dst[k], v, parent_key=k)
@@ -234,32 +261,33 @@ def deep_merge_config(current: AppConfig, patch: dict[str, Any]) -> AppConfig:
                 dst[k] = v
 
     _merge(base, patch)
-    return AppConfig.model_validate(base)
+    merged = AppConfig.model_validate(base)
+    merged._env_secret_sections = env_sections
+    return merged
 
 
 def load_config(config_path: Path) -> AppConfig:
     if not config_path.exists():
         cfg = AppConfig()
         save_config(config_path, cfg)
-        return cfg
-    raw = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
-    cfg = AppConfig.model_validate(raw)
+    else:
+        raw = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+        cfg = AppConfig.model_validate(raw)
 
-    # Allow environment variable overrides for API keys without writing them to disk
-    env_oai = os.environ.get("WX_OPENAI_API_KEY") or os.environ.get("OPENAI_API_KEY")
-    if env_oai and not cfg.llm.openai_compat.api_key:
-        cfg.llm.openai_compat.api_key = env_oai
-    env_dify = os.environ.get("WX_DIFY_API_KEY") or os.environ.get("DIFY_API_KEY")
-    if env_dify and not cfg.llm.dify.api_key:
-        cfg.llm.dify.api_key = env_dify
-    return cfg
+    # Always apply env var overrides (including on first launch when config.yaml was just created)
+    return _apply_env_secrets(cfg)
 
 
 def save_config(config_path: Path, cfg: AppConfig) -> None:
     config_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = config_path.with_suffix(".yaml.tmp")
+    data = cfg.model_dump()
+    for section in cfg._env_secret_sections:
+        sec_obj = data.get("llm", {}).get(section)
+        if isinstance(sec_obj, dict):
+            sec_obj["api_key"] = ""
     text = yaml.safe_dump(
-        cfg.model_dump(),
+        data,
         allow_unicode=True,
         sort_keys=False,
         default_flow_style=False,

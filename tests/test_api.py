@@ -76,6 +76,17 @@ def test_full_api_lifecycle(tmp_path: Path):
             assert len(rec.calls) == 1
             assert rec.calls[0][1] == ["已核对，这是修改后的回复"]
 
+            # 5b. Attempting to reject an already-sent draft must fail cleanly with HTTP 400
+            deadline = time.time() + 3.0
+            while time.time() < deadline:
+                cur_d = eng.store.get_draft(draft_id)
+                if cur_d and cur_d["status"] == "sent":
+                    break
+                time.sleep(0.05)
+            r_rej_sent = client.post(f"/api/drafts/{draft_id}/reject")
+            assert r_rej_sent.status_code == 400
+            assert client.get("/api/status?force=true").status_code == 200
+
             # 6. Simulate human takeover -> mute -> clear mute
             r_ht = client.post("/api/simulate/human-takeover", json={"chat_id": "sim::alex", "chat_title": "Alex(沙盒)"})
             assert r_ht.status_code == 200

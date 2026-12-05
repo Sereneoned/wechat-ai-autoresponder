@@ -37,10 +37,13 @@ class DelayEngine:
         hour = current.hour
         start = self.cfg.active_start_hour
         end = self.cfg.active_end_hour
-        if start <= end:
-            return start <= hour <= end
-        # Cross-midnight window (e.g., 22..6)
-        return hour >= start or hour <= end
+        if start == end:
+            return True
+        if start < end:
+            # Half-open [start, end): default 8..23 means 08:00-22:59 active, 23:00-07:59 quiet
+            return start <= hour < end
+        # Cross-midnight window (e.g., 22..6 -> 22:00-05:59 active)
+        return hour >= start or hour < end
 
     def split_reply(self, reply_text: str) -> tuple[list[str], list[float]]:
         """Optionally split long replies into at most 2 natural segments with inter-segment jitter."""

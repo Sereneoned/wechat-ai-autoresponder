@@ -10,6 +10,8 @@ Safety invariants (identical to Windows WeChatUIASender):
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
 import sys
 import time
@@ -28,6 +30,17 @@ _UTF8_ENV_HINT = {"LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
 
 def _norm_title(text: str) -> str:
     return "".join((text or "").strip().lower().split())
+
+
+def _title_matches(observed: str, target: str) -> bool:
+    """Strict header title match: exact equality or exact group-member count suffix like '项目群 (12)'."""
+    want = _norm_title(target)
+    obs = _norm_title(observed)
+    if not want or not obs:
+        return False
+    if obs == want:
+        return True
+    return re.fullmatch(rf"{re.escape(want)}[（(]\d+[)）]", obs) is not None
 
 
 def _is_macos_process_name(name: str) -> bool:
@@ -67,6 +80,7 @@ def _pbpaste() -> str | None:
             timeout=3.0,
             encoding="utf-8",
             errors="replace",
+            env={**os.environ, **_UTF8_ENV_HINT},
         )
         return proc.stdout if proc.returncode == 0 else None
     except Exception:
@@ -81,10 +95,45 @@ def _pbcopy(text: str) -> bool:
             text=True,
             timeout=3.0,
             encoding="utf-8",
+            env={**os.environ, **_UTF8_ENV_HINT},
         )
         return proc.returncode == 0
     except Exception:
         return False
+
+
+def _jxa_light_probe_script(proc_name: str) -> str:
+    """Lightweight read-only probe checking only WeChat window bounds (no entireContents traversal)."""
+    safe_proc = json.dumps(proc_name)
+    return f"""
+(function() {{
+  try {{
+    var se = Application("System Events");
+    var procs = se.processes.whose({{name: {safe_proc}}})();
+    if (!procs || procs.length === 0) {{
+      return JSON.stringify({{ok: false, reason: "process_not_found"}});
+    }}
+    var p = procs[0];
+    var wins = p.windows();
+    if (!wins || wins.length === 0) {{
+      return JSON.stringify({{ok: true, window_ready: false, minimized: true, window_title: ""}});
+    }}
+    var w = wins[0];
+    var sz = w.size();
+    var ww = sz[0], wh = sz[1];
+    var wTitle = "";
+    try {{ wTitle = String(w.name() || "").trim(); }} catch (e) {{}}
+    return JSON.stringify({{
+      ok: true,
+      window_ready: ww > 100 && wh > 100,
+      minimized: ww <= 0 || wh <= 0,
+      window_title: wTitle
+    }});
+  }} catch (err) {{
+    return JSON.stringify({{ok: false, reason: "ax_error", error: String(err)}});
+  }}
+}})();
+"""
 
 
 def _jxa_probe_and_header_script(proc_name: str) -> str:
@@ -106,8 +155,12 @@ def _jxa_probe_and_header_script(proc_name: str) -> str:
     var pos = w.position();
     var sz = w.size();
     var wx = pos[0], wy = pos[1], ww = sz[0], wh = sz[1];
-    var midX = wx + ww * 0.25;
-    var maxY = wy + wh * 0.25;
+    if (ww <= 0 || wh <= 0) {{
+      return JSON.stringify({{ok: false, reason: "window_minimized", header_candidates: []}});
+    }}
+    var midX = wx + ww * 0.28;
+    var minY = wy - 5;
+    var maxY = wy + Math.min(90, Math.floor(wh * 0.14));
     var cands = [];
     var wTitle = "";
     try {{ wTitle = String(w.name() || "").trim(); }} catch (e) {{}}
@@ -121,10 +174,10 @@ def _jxa_probe_and_header_script(proc_name: str) -> str:
       var el = elems[i];
       try {{
         var role = String(el.role() || "");
-        if (role !== "AXStaticText" && role !== "AXButton" && role !== "AXTextField" && role !== "AXTextArea") continue;
+        if (role !== "AXStaticText" && role !== "AXButton") continue;
         var ep = el.position();
         if (!ep || ep.length < 2) continue;
-        if (ep[0] < midX || ep[1] > maxY) continue;
+        if (ep[0] < midX || ep[1] < minY || ep[1] > maxY) continue;
         var txt = "";
         try {{ txt = String(el.value() || "").trim(); }} catch (e) {{}}
         if (!txt) {{
@@ -150,6 +203,64 @@ def _jxa_probe_and_header_script(proc_name: str) -> str:
     }});
   }} catch (err) {{
     return JSON.stringify({{ok: false, reason: "ax_error", error: String(err)}});
+  }}
+}})();
+"""
+
+
+def _jxa_focus_input_script(proc_name: str) -> str:
+    """Locate and focus the lower-right chat input box (AXTextArea / AXTextField) before pasting."""
+    safe_proc = json.dumps(proc_name)
+    return f"""
+(function() {{
+  try {{
+    var se = Application("System Events");
+    var procs = se.processes.whose({{name: {safe_proc}}})();
+    if (!procs || procs.length === 0) {{
+      return JSON.stringify({{ok: false, focused: false, reason: "process_not_found"}});
+    }}
+    var wins = procs[0].windows();
+    if (!wins || wins.length === 0) {{
+      return JSON.stringify({{ok: false, focused: false, reason: "window_hidden"}});
+    }}
+    var w = wins[0];
+    var pos = w.position();
+    var sz = w.size();
+    var wx = pos[0], wy = pos[1], ww = sz[0], wh = sz[1];
+    var midX = wx + ww * 0.25;
+    var lowerY = wy + wh * 0.52;
+    var elems = [];
+    try {{ elems = w.entireContents(); }} catch (e) {{ elems = []; }}
+    var limit = Math.min(elems.length, 360);
+    var best = null;
+    var bestY = -1;
+    for (var i = 0; i < limit; i++) {{
+      var el = elems[i];
+      try {{
+        var role = String(el.role() || "");
+        if (role !== "AXTextArea" && role !== "AXTextField") continue;
+        var ep = el.position();
+        var es = el.size();
+        if (!ep || ep.length < 2 || !es || es.length < 2) continue;
+        if (ep[0] < midX || ep[1] < lowerY || es[0] < 80) continue;
+        if (ep[1] >= bestY) {{
+          best = el;
+          bestY = ep[1];
+        }}
+      }} catch (e) {{}}
+    }}
+    if (!best) {{
+      return JSON.stringify({{ok: true, focused: false, reason: "input_not_found"}});
+    }}
+    try {{ best.focused = true; }} catch (e) {{}}
+    var isFocused = false;
+    try {{ isFocused = Boolean(best.focused()); }} catch (e) {{ isFocused = true; }}
+    if (!isFocused) {{
+      try {{ best.actions.byName("AXPress").perform(); isFocused = true; }} catch (e) {{}}
+    }}
+    return JSON.stringify({{ok: true, focused: isFocused, role: String(best.role() || "")}});
+  }} catch (err) {{
+    return JSON.stringify({{ok: false, focused: false, reason: "ax_error", error: String(err)}});
   }}
 }})();
 """
@@ -195,8 +306,8 @@ class WeChatMacOSSender(MessageSender):
                 continue
         return matches
 
-    def _inspect_window_ax(self, proc_name: str) -> dict[str, Any]:
-        rc, out, err = _run_osascript(_jxa_probe_and_header_script(proc_name), lang="JavaScript", timeout=8.0)
+    def _run_jxa_json(self, script: str, *, timeout: float = 8.0) -> dict[str, Any]:
+        rc, out, err = _run_osascript(script, lang="JavaScript", timeout=timeout)
         if rc != 0:
             low = (err or out).lower()
             if "not allowed assistive access" in low or "assistive" in low or "-1719" in low or "-25211" in low:
@@ -214,18 +325,29 @@ class WeChatMacOSSender(MessageSender):
             data["reason"] = "accessibility_denied"
         return data
 
+    def _inspect_window_light(self, proc_name: str) -> dict[str, Any]:
+        return self._run_jxa_json(_jxa_light_probe_script(proc_name), timeout=5.0)
+
+    def _inspect_window_ax(self, proc_name: str) -> dict[str, Any]:
+        return self._run_jxa_json(_jxa_probe_and_header_script(proc_name), timeout=8.0)
+
+    def _focus_input_box(self, proc_name: str) -> tuple[bool, str]:
+        info = self._run_jxa_json(_jxa_focus_input_script(proc_name), timeout=6.0)
+        if info.get("ok") and info.get("focused"):
+            time.sleep(self.delay_engine.sample_ui_jitter() * 0.5)
+            return True, ""
+        return False, str(info.get("error") or info.get("reason") or "未定位到微信消息输入框")
+
     def _verify_active_chat_title(self, proc_name: str, target_title: str) -> tuple[bool, str]:
         want = _norm_title(target_title)
         if not want:
             return False, ""
         info = self._inspect_window_ax(proc_name)
+        if not info.get("ok"):
+            return False, ""
         cands = [str(x).strip() for x in (info.get("header_candidates") or []) if str(x).strip()]
         for cand in cands:
-            norm = _norm_title(cand)
-            if norm == want or norm.startswith(f"{want}("):
-                return True, cand
-        for cand in cands:
-            if want in _norm_title(cand):
+            if _title_matches(cand, target_title):
                 return True, cand
         return False, (cands[0] if cands else "")
 
@@ -283,6 +405,7 @@ end tell
         proc_name = procs[0]["name"]
 
         saved_clipboard: str | None = _pbpaste() if self.cfg.restore_clipboard else None
+        sent_count = 0
         try:
             ok_act, err_act = self._activate_wechat(proc_name)
             if not ok_act:
@@ -320,7 +443,19 @@ end tell
                     elapsed_sec=round(time.perf_counter() - t0, 2),
                 )
 
-            sent_count = 0
+            input_ok, input_err = self._focus_input_box(proc_name)
+            if not input_ok:
+                self._send_keycode(proc_name, 53)  # Escape
+                return SendResult(
+                    ok=False,
+                    detail=(
+                        f"已核对会话标题「{observed_title or chat_title}」，但未定位/聚焦 macOS 微信消息输入框"
+                        f"（{input_err}），为防误粘贴已中止发送"
+                    ),
+                    verified_title=observed_title,
+                    elapsed_sec=round(time.perf_counter() - t0, 2),
+                )
+
             for idx, seg in enumerate(clean_segments):
                 if not _pbcopy(seg):
                     return SendResult(
@@ -354,6 +489,22 @@ end tell
                 if idx < len(segment_gaps_sec) and segment_gaps_sec[idx] > 0:
                     time.sleep(segment_gaps_sec[idx])
 
+            # Optional focus parking (e.g. "文件传输助手") so pure AX mode still gets unread badges on round 2
+            park_chat = (self.cfg.park_after_send_chat or "").strip()
+            if park_chat and _norm_title(park_chat) != _norm_title(chat_title):
+                try:
+                    time.sleep(self.delay_engine.sample_ui_jitter())
+                    self._send_keystroke(proc_name, "f", ["command"])
+                    time.sleep(max(0.3, self.delay_engine.sample_ui_jitter()))
+                    if _pbcopy(park_chat):
+                        self._send_keystroke(proc_name, "a", ["command"])
+                        time.sleep(0.08)
+                        self._send_keystroke(proc_name, "v", ["command"])
+                        time.sleep(max(0.45, self.delay_engine.sample_ui_jitter()))
+                        self._send_keycode(proc_name, 36)
+                except Exception:
+                    pass
+
             return SendResult(
                 ok=True,
                 detail=f"已通过 macOS 辅助功能向「{chat_title}」安全发送 {sent_count} 段消息",
@@ -366,6 +517,7 @@ end tell
             return SendResult(
                 ok=False,
                 detail=f"macOS 微信发送过程异常: {exc}",
+                segments_sent=sent_count,
                 elapsed_sec=round(time.perf_counter() - t0, 2),
             )
         finally:
@@ -392,7 +544,7 @@ end tell
                 "detail": "未检测到运行中的 macOS 微信（WeChat.app），请先打开并登录微信",
             }
         proc = procs[0]
-        ax = self._inspect_window_ax(proc["name"])
+        ax = self._inspect_window_light(proc["name"])
         if not ax.get("ok"):
             if ax.get("reason") == "accessibility_denied":
                 return {

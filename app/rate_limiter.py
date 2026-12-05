@@ -25,11 +25,16 @@ class RateLimiter:
         self.rng = rng or random.Random()
         self._lock = threading.RLock()
 
-        # In-memory short-horizon guard state
+        # In-memory short-horizon guard state (strictly dual-bucket isolated: live vs dry-run)
         self._incoming_rounds: dict[str, deque[float]] = defaultdict(deque)
         self._consecutive_failures = 0
         self._burst_counter = 0
         self._global_rest_until = 0.0
+
+        self._dry_incoming_rounds: dict[str, deque[float]] = defaultdict(deque)
+        self._dry_consecutive_failures = 0
+        self._dry_burst_counter = 0
+        self._dry_global_rest_until = 0.0
 
     def update_config(self, cfg: RateLimitConfig) -> None:
         with self._lock:
@@ -59,18 +64,29 @@ class RateLimiter:
     # ---- Breaker 2: Ping-Pong Bot Loop Detection ----
 
     def record_incoming_and_check_pingpong(
-        self, chat_id: str, chat_title: str, *, now: float | None = None
+        self,
+        chat_id: str,
+        chat_title: str,
+        *,
+        now: float | None = None,
+        is_dry_run: bool = False,
     ) -> bool:
         """Returns True if ping-pong bot loop circuit breaker trips."""
         t = now if now is not None else time.time()
         with self._lock:
-            q = self._incoming_rounds[chat_id]
+            rounds_map = self._dry_incoming_rounds if is_dry_run else self._incoming_rounds
+            q = rounds_map[chat_id]
             q.append(t)
             window = float(self.cfg.pingpong_window_sec)
             while q and (t - q[0]) > window:
                 q.popleft()
 
-            recent_bot_sent = self.store.count_sent_since(t - window, chat_id=chat_id)
+            recent_bot_sent = self.store.count_sent_since(
+                t - window,
+                chat_id=chat_id,
+                include_dry_run=is_dry_run,
+                dry_run_only=is_dry_run,
+            )
             # Only trip when BOTH sides exchanged >= pingpong_max_rounds inside the window
             if len(q) >= self.cfg.pingpong_max_rounds and recent_bot_sent >= self.cfg.pingpong_max_rounds:
                 self.store.set_mute(
@@ -94,9 +110,12 @@ class RateLimiter:
         incoming_text: str = "",
         reply_text: str = "",
         now: float | None = None,
-        count_dry_run: bool = True,
+        count_dry_run: bool | None = None,
+        is_dry_run: bool = False,
     ) -> RateLimitDecision:
         t = now if now is not None else time.time()
+        dry_only = bool(is_dry_run)
+        inc_dry = True if dry_only else (False if count_dry_run is None else bool(count_dry_run))
         with self._lock:
             # Check active chat mute first (human takeover / ping-pong / chat limit)
             mute = self.store.get_active_mute(chat_id, now=t)
@@ -109,48 +128,61 @@ class RateLimiter:
                     retry_after_sec=rem,
                 )
 
-            # Check global burst rest cooldown
-            if t < self._global_rest_until:
-                rem = max(1.0, self._global_rest_until - t)
+            # Check global burst rest cooldown (isolated per live vs dry-run bucket)
+            rest_until = self._dry_global_rest_until if dry_only else self._global_rest_until
+            if t < rest_until:
+                rem = max(1.0, rest_until - t)
                 return RateLimitDecision(
                     allowed=False,
-                    reason=f"全局连续发送强制休息中（剩余 {int(rem)} 秒）",
+                    reason=f"{'演练' if dry_only else '全局'}连续发送强制休息中（剩余 {int(rem)} 秒）",
                     rule="burst_rest",
                     retry_after_sec=rem,
                 )
 
-            # L4: Global daily hard cap -> trigger global pause!
+            # L4: Global daily hard cap -> trigger global pause only for live sends!
             day_ago = t - 86400.0
-            global_day = self.store.count_sent_since(day_ago, include_dry_run=count_dry_run)
+            global_day = self.store.count_sent_since(
+                day_ago, include_dry_run=inc_dry, dry_run_only=dry_only
+            )
             if global_day >= self.cfg.global_daily_max:
                 return RateLimitDecision(
                     allowed=False,
-                    reason=f"触达 L4 每日发送硬封顶 ({global_day}/{self.cfg.global_daily_max})，已触发全局熔断暂停",
+                    reason=(
+                        f"触达 L4 演练每日上限 ({global_day}/{self.cfg.global_daily_max})（演练桶独立计数，不影响真实额度）"
+                        if dry_only
+                        else f"触达 L4 每日发送硬封顶 ({global_day}/{self.cfg.global_daily_max})，已触发全局熔断暂停"
+                    ),
                     rule="L4_global_daily_cap",
-                    triggered_pause=True,
+                    triggered_pause=not dry_only,
                 )
 
             # L3: Global 1-hour & 1-minute sliding windows
-            global_hour = self.store.count_sent_since(t - 3600.0, include_dry_run=count_dry_run)
+            global_hour = self.store.count_sent_since(
+                t - 3600.0, include_dry_run=inc_dry, dry_run_only=dry_only
+            )
             if global_hour >= self.cfg.global_1hour_max:
                 return RateLimitDecision(
                     allowed=False,
-                    reason=f"触达 L3 全局每小时上限 ({global_hour}/{self.cfg.global_1hour_max})",
+                    reason=f"触达 L3 {'演练' if dry_only else '全局'}每小时上限 ({global_hour}/{self.cfg.global_1hour_max})",
                     rule="L3_global_1hour",
                     retry_after_sec=120.0,
                 )
 
-            global_min = self.store.count_sent_since(t - 60.0, include_dry_run=count_dry_run)
+            global_min = self.store.count_sent_since(
+                t - 60.0, include_dry_run=inc_dry, dry_run_only=dry_only
+            )
             if global_min >= self.cfg.global_1min_max:
                 return RateLimitDecision(
                     allowed=False,
-                    reason=f"触达 L3 全局每分钟速率上限 ({global_min}/{self.cfg.global_1min_max})",
+                    reason=f"触达 L3 {'演练' if dry_only else '全局'}每分钟速率上限 ({global_min}/{self.cfg.global_1min_max})",
                     rule="L3_global_1min",
                     retry_after_sec=30.0,
                 )
 
             # L1: Per-chat minimum cooldown
-            last_chat_sent = self.store.last_sent_at(chat_id=chat_id, include_dry_run=count_dry_run)
+            last_chat_sent = self.store.last_sent_at(
+                chat_id=chat_id, include_dry_run=inc_dry, dry_run_only=dry_only
+            )
             if last_chat_sent is not None and (t - last_chat_sent) < self.cfg.per_chat_cooldown_sec:
                 rem = self.cfg.per_chat_cooldown_sec - (t - last_chat_sent)
                 return RateLimitDecision(
@@ -161,7 +193,9 @@ class RateLimiter:
                 )
 
             # L2: Per-chat 10-minute & daily caps (auto-mute chat when exceeded)
-            chat_10m = self.store.count_sent_since(t - 600.0, chat_id=chat_id, include_dry_run=count_dry_run)
+            chat_10m = self.store.count_sent_since(
+                t - 600.0, chat_id=chat_id, include_dry_run=inc_dry, dry_run_only=dry_only
+            )
             if chat_10m >= self.cfg.per_chat_10min_max:
                 mute_sec = min(1800, self.cfg.human_takeover_mute_sec)
                 self.store.set_mute(
@@ -179,7 +213,9 @@ class RateLimiter:
                     triggered_mute_sec=mute_sec,
                 )
 
-            chat_day = self.store.count_sent_since(day_ago, chat_id=chat_id, include_dry_run=count_dry_run)
+            chat_day = self.store.count_sent_since(
+                day_ago, chat_id=chat_id, include_dry_run=inc_dry, dry_run_only=dry_only
+            )
             if chat_day >= self.cfg.per_chat_daily_max:
                 self.store.set_mute(
                     chat_id,
@@ -220,11 +256,11 @@ class RateLimiter:
         dry_run: bool = False,
         segments: list[str] | None = None,
         now: float | None = None,
+        record_echo: bool = True,
     ) -> dict[str, Any]:
         t = now if now is not None else time.time()
         with self._lock:
             if ok:
-                self._consecutive_failures = 0
                 self.store.record_sent(
                     chat_id,
                     chat_title,
@@ -232,22 +268,45 @@ class RateLimiter:
                     dry_run=dry_run,
                     sent_at=t,
                     segments=segments,
+                    record_echo=record_echo,
                 )
-                self._burst_counter += 1
                 burst_rest_sec = 0.0
-                if (
-                    self.cfg.burst_rest_after_count > 0
-                    and self._burst_counter >= self.cfg.burst_rest_after_count
-                ):
-                    self._burst_counter = 0
-                    burst_rest_sec = self.rng.uniform(
-                        self.cfg.burst_rest_min_sec, self.cfg.burst_rest_max_sec
-                    )
-                    self._global_rest_until = t + burst_rest_sec
+                if dry_run:
+                    self._dry_consecutive_failures = 0
+                    self._dry_burst_counter += 1
+                    if (
+                        self.cfg.burst_rest_after_count > 0
+                        and self._dry_burst_counter >= self.cfg.burst_rest_after_count
+                    ):
+                        self._dry_burst_counter = 0
+                        burst_rest_sec = self.rng.uniform(
+                            self.cfg.burst_rest_min_sec, self.cfg.burst_rest_max_sec
+                        )
+                        self._dry_global_rest_until = t + burst_rest_sec
+                else:
+                    self._consecutive_failures = 0
+                    self._burst_counter += 1
+                    if (
+                        self.cfg.burst_rest_after_count > 0
+                        and self._burst_counter >= self.cfg.burst_rest_after_count
+                    ):
+                        self._burst_counter = 0
+                        burst_rest_sec = self.rng.uniform(
+                            self.cfg.burst_rest_min_sec, self.cfg.burst_rest_max_sec
+                        )
+                        self._global_rest_until = t + burst_rest_sec
                 return {
                     "tripped_pause": False,
-                    "consecutive_failures": 0,
+                    "consecutive_failures": 0 if not dry_run else self._dry_consecutive_failures,
                     "burst_rest_sec": round(burst_rest_sec, 1),
+                }
+
+            if dry_run:
+                self._dry_consecutive_failures += 1
+                return {
+                    "tripped_pause": False,
+                    "consecutive_failures": self._dry_consecutive_failures,
+                    "burst_rest_sec": 0.0,
                 }
 
             self._consecutive_failures += 1
@@ -262,17 +321,20 @@ class RateLimiter:
         with self._lock:
             self._consecutive_failures = 0
             self._global_rest_until = 0.0
+            self._dry_consecutive_failures = 0
+            self._dry_global_rest_until = 0.0
 
     def snapshot(self, *, now: float | None = None) -> dict[str, Any]:
         t = now if now is not None else time.time()
         with self._lock:
             return {
-                "global_1min": self.store.count_sent_since(t - 60.0),
+                "global_1min": self.store.count_sent_since(t - 60.0, include_dry_run=False),
                 "global_1min_max": self.cfg.global_1min_max,
-                "global_1hour": self.store.count_sent_since(t - 3600.0),
+                "global_1hour": self.store.count_sent_since(t - 3600.0, include_dry_run=False),
                 "global_1hour_max": self.cfg.global_1hour_max,
-                "global_daily": self.store.count_sent_since(t - 86400.0),
+                "global_daily": self.store.count_sent_since(t - 86400.0, include_dry_run=False),
                 "global_daily_max": self.cfg.global_daily_max,
+                "dry_run_daily": self.store.count_sent_since(t - 86400.0, dry_run_only=True),
                 "burst_counter": self._burst_counter,
                 "burst_rest_after_count": self.cfg.burst_rest_after_count,
                 "global_rest_remaining_sec": max(0.0, round(self._global_rest_until - t, 1)),

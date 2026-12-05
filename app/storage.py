@@ -140,6 +140,58 @@ class StateStore:
 
     # ---- Sent Events (Rate-limit & Self-Message Fingerprint) ----
 
+    def preregister_bot_echo(
+        self,
+        chat_id: str,
+        reply_text: str,
+        *,
+        segments: list[str] | None = None,
+        sent_at: float | None = None,
+    ) -> list[tuple[int, str]]:
+        """Pre-register bot echo hashes BEFORE desktop send starts to eliminate multi-segment race windows."""
+        ts = sent_at if sent_at is not None else time.time()
+        echo_candidates = [reply_text]
+        if segments:
+            echo_candidates.extend(seg for seg in segments if seg and seg.strip())
+        echo_hashes = list(dict.fromkeys(text_fingerprint(chat_id, txt) for txt in echo_candidates if txt and txt.strip()))
+        inserted: list[tuple[int, str]] = []
+        with self._lock:
+            for eh in echo_hashes:
+                cur = self._conn.execute(
+                    "INSERT INTO bot_echo_hashes (chat_id, text_hash, sent_at) VALUES (?, ?, ?)",
+                    (chat_id, eh, ts),
+                )
+                inserted.append((int(cur.lastrowid), eh))
+            self._conn.execute(
+                "DELETE FROM bot_echo_hashes WHERE sent_at < ?",
+                (ts - 86400.0,),
+            )
+            self._conn.commit()
+        return inserted
+
+    def refresh_bot_echo_ids(self, row_ids: list[int], *, sent_at: float | None = None) -> None:
+        if not row_ids:
+            return
+        ts = sent_at if sent_at is not None else time.time()
+        placeholders = ",".join("?" for _ in row_ids)
+        with self._lock:
+            self._conn.execute(
+                f"UPDATE bot_echo_hashes SET sent_at = ? WHERE id IN ({placeholders})",
+                [ts, *row_ids],
+            )
+            self._conn.commit()
+
+    def remove_bot_echo_ids(self, row_ids: list[int]) -> None:
+        if not row_ids:
+            return
+        placeholders = ",".join("?" for _ in row_ids)
+        with self._lock:
+            self._conn.execute(
+                f"DELETE FROM bot_echo_hashes WHERE id IN ({placeholders})",
+                row_ids,
+            )
+            self._conn.commit()
+
     def record_sent(
         self,
         chat_id: str,
@@ -149,13 +201,14 @@ class StateStore:
         dry_run: bool = False,
         sent_at: float | None = None,
         segments: list[str] | None = None,
+        record_echo: bool = True,
     ) -> None:
         ts = sent_at if sent_at is not None else time.time()
         h = text_fingerprint(chat_id, reply_text)
         echo_candidates = [reply_text]
         if segments:
             echo_candidates.extend(seg for seg in segments if seg and seg.strip())
-        echo_hashes = list(dict.fromkeys(text_fingerprint(chat_id, txt) for txt in echo_candidates))
+        echo_hashes = list(dict.fromkeys(text_fingerprint(chat_id, txt) for txt in echo_candidates if txt and txt.strip()))
         with self._lock:
             self._conn.execute(
                 """
@@ -164,7 +217,7 @@ class StateStore:
                 """,
                 (chat_id, chat_title, h, reply_text[:160], 1 if dry_run else 0, ts),
             )
-            if not dry_run:
+            if not dry_run and record_echo:
                 self._conn.executemany(
                     "INSERT INTO bot_echo_hashes (chat_id, text_hash, sent_at) VALUES (?, ?, ?)",
                     [(chat_id, eh, ts) for eh in echo_hashes],
@@ -209,26 +262,37 @@ class StateStore:
         *,
         chat_id: str | None = None,
         include_dry_run: bool = True,
+        dry_run_only: bool = False,
     ) -> int:
         clauses = ["sent_at >= ?"]
         params: list[Any] = [since_ts]
         if chat_id is not None:
             clauses.append("chat_id = ?")
             params.append(chat_id)
-        if not include_dry_run:
+        if dry_run_only:
+            clauses.append("dry_run = 1")
+        elif not include_dry_run:
             clauses.append("dry_run = 0")
         sql = f"SELECT COUNT(*) AS c FROM sent_events WHERE {' AND '.join(clauses)}"
         with self._lock:
             row = self._conn.execute(sql, params).fetchone()
             return int(row["c"]) if row else 0
 
-    def last_sent_at(self, chat_id: str | None = None, *, include_dry_run: bool = True) -> float | None:
+    def last_sent_at(
+        self,
+        chat_id: str | None = None,
+        *,
+        include_dry_run: bool = True,
+        dry_run_only: bool = False,
+    ) -> float | None:
         clauses: list[str] = []
         params: list[Any] = []
         if chat_id is not None:
             clauses.append("chat_id = ?")
             params.append(chat_id)
-        if not include_dry_run:
+        if dry_run_only:
+            clauses.append("dry_run = 1")
+        elif not include_dry_run:
             clauses.append("dry_run = 0")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"SELECT MAX(sent_at) AS mx FROM sent_events {where}"
@@ -385,6 +449,17 @@ class StateStore:
             self._conn.execute(f"UPDATE drafts SET {', '.join(sets)} WHERE id=?", params)
             self._conn.commit()
         return self.get_draft(draft_id)
+
+    def requeue_stale_approved_drafts(self, reason: str = "上次运行中断未发出，已自动退回待审箱") -> int:
+        """Roll any orphaned 'approved' drafts back to 'pending' (e.g. after restart)."""
+        now = time.time()
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE drafts SET status = 'pending', reason = ?, updated_at = ? WHERE status = 'approved'",
+                (reason, now),
+            )
+            self._conn.commit()
+            return int(cur.rowcount)
 
     @staticmethod
     def _row_to_draft(row: sqlite3.Row) -> dict[str, Any]:

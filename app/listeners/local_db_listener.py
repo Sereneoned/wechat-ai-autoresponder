@@ -16,6 +16,24 @@ from app.models import IncomingMessage
 from app.storage import StateStore
 
 
+_MEDIA_TYPE_LABELS: dict[str, str] = {
+    "image": "[图片]",
+    "voice": "[语音]",
+    "video": "[视频]",
+    "file": "[文件]",
+    "emoji": "[表情]",
+    "sticker": "[表情]",
+    "location": "[位置]",
+    "card": "[名片]",
+    "link": "[链接]",
+    "app": "[小程序/链接]",
+    "miniprogram": "[小程序]",
+    "redpacket": "[红包]",
+    "transfer": "[转账]",
+    "voip": "[语音/视频通话]",
+}
+
+
 class LocalWeChatDBListener(MessageListener):
     name = "local_db"
 
@@ -33,6 +51,7 @@ class LocalWeChatDBListener(MessageListener):
         self._wx_store: Any = None
         self._init_error: str = ""
         self._session_ts: dict[str, int] = {}
+        self._session_summaries: dict[str, str] = {}
         self._chat_cursors: dict[str, tuple[int, int]] = {}  # chat_id -> (last_ts, last_local_id)
         self._initialized = False
 
@@ -62,6 +81,9 @@ class LocalWeChatDBListener(MessageListener):
         try:
             res = store.list_sessions(limit=80)
             sessions = res.get("sessions") or []
+            if not sessions:
+                # WeChat DB may not be ready/opened yet — defer initialization so history isn't replayed later
+                return
             saved_cursors = self.state_store.get_kv("local_db_cursors", {}) or {}
             now_ts = int(time.time())
 
@@ -69,6 +91,7 @@ class LocalWeChatDBListener(MessageListener):
                 cid = s["chat_id"]
                 lts = int(s.get("last_timestamp") or 0)
                 self._session_ts[cid] = lts
+                self._session_summaries[cid] = str(s.get("last_message") or "")
                 if self.ignore_history_on_start:
                     # Record latest message watermark so we never replay old messages
                     self._chat_cursors[cid] = (max(lts, now_ts - 1), 0)
@@ -98,32 +121,38 @@ class LocalWeChatDBListener(MessageListener):
             return []
 
         self._init_error = ""
-        changed_chats: list[dict[str, Any]] = []
+        now_ts = int(time.time())
+        changed_chats: list[tuple[dict[str, Any], bool]] = []
         for s in sessions:
             cid = s["chat_id"]
             lts = int(s.get("last_timestamp") or 0)
+            cur_sum = str(s.get("last_message") or "")
             prev_ts = self._session_ts.get(cid)
+            prev_sum = self._session_summaries.get(cid)
             if prev_ts is None:
-                # Newly appeared session after startup
-                self._session_ts[cid] = lts
-                self._chat_cursors[cid] = (lts - 1, 0)
-                changed_chats.append(s)
+                # Newly appeared session after startup (commit watermark ONLY after get_messages succeeds)
+                changed_chats.append((s, True))
             elif lts > prev_ts:
-                self._session_ts[cid] = lts
-                changed_chats.append(s)
+                changed_chats.append((s, False))
+            elif lts == prev_ts and ((now_ts - lts) <= 6 or cur_sum != prev_sum):
+                # Re-poll same-second burst or updated summary; (ts, local_id) cursor prevents duplicates
+                changed_chats.append((s, False))
 
         cursors_dirty = False
-        for s in changed_chats:
+        for s, is_new in changed_chats:
             cid = s["chat_id"]
             cname = s.get("name") or cid
             is_group = bool(s.get("is_group"))
-            cur_ts, cur_lid = self._chat_cursors.get(cid, (0, 0))
+            lts = int(s.get("last_timestamp") or 0)
+            cur_sum = str(s.get("last_message") or "")
+            cur_ts, cur_lid = (lts - 1, 0) if is_new else self._chat_cursors.get(cid, (0, 0))
             try:
                 msg_res = store.get_messages(
                     cid, limit=15, include_media=False, transcribe_voice=False
                 )
                 msgs = msg_res.get("messages") or []
             except Exception:
+                # Transient DB lock/read error: keep _session_ts & cursor untouched so next poll retries cleanly
                 continue
 
             max_ts, max_lid = cur_ts, cur_lid
@@ -137,8 +166,12 @@ class LocalWeChatDBListener(MessageListener):
                 mtype = str(m.get("type") or "text")
                 sender = str(m.get("sender") or "")
                 text = str(m.get("text") or "").strip()
-                if mtype in {"system", "revoke"} or not text:
+                if mtype in {"system", "revoke"}:
                     continue
+                if not text:
+                    if mtype.lower() == "text":
+                        continue
+                    text = _MEDIA_TYPE_LABELS.get(mtype.lower(), f"[{mtype}]")
                 new_events.append(
                     IncomingMessage(
                         chat_id=cid,
@@ -154,8 +187,14 @@ class LocalWeChatDBListener(MessageListener):
                     )
                 )
 
+            # Advance watermarks ONLY after get_messages() succeeded
+            self._session_ts[cid] = max(lts, max_ts)
+            self._session_summaries[cid] = cur_sum
             if (max_ts, max_lid) > (cur_ts, cur_lid):
                 self._chat_cursors[cid] = (max_ts, max_lid)
+                cursors_dirty = True
+            elif is_new:
+                self._chat_cursors[cid] = (lts, 0)
                 cursors_dirty = True
 
         if cursors_dirty:

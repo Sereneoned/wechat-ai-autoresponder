@@ -115,3 +115,61 @@ def test_burst_rest_and_all_four_circuit_breakers(tmp_path: Path):
     f2 = rl.record_send_outcome("x1", "X1", "r2", ok=False, now=t0 + 705)
     assert f2["tripped_pause"] is True
     store.close()
+
+
+def test_dry_run_and_live_dual_bucket_isolation(tmp_path: Path):
+    store = StateStore(tmp_path / "dual_bucket.db")
+    cfg = RateLimitConfig(
+        per_chat_cooldown_sec=20,
+        per_chat_10min_max=10,
+        per_chat_daily_max=10,
+        global_1min_max=10,
+        global_1hour_max=10,
+        global_daily_max=3,
+        burst_rest_after_count=2,
+        burst_rest_min_sec=120,
+        burst_rest_max_sec=120,
+        max_consecutive_send_failures=2,
+    )
+    rl = RateLimiter(cfg, store, rng=random.Random(3))
+    t0 = 1_700_002_000.0
+
+    # 1. Record 1 real live failure -> consecutive_failures == 1
+    rl.record_send_outcome("live_c", "Live", "fail", ok=False, dry_run=False, now=t0)
+    assert rl.snapshot(now=t0)["consecutive_failures"] == 1
+
+    # 2. Dry-run sends trigger dry-run burst rest & dry-run daily cap (3/3) without polluting live!
+    r_d1 = rl.record_send_outcome("sim::1", "Sim1", "d1", ok=True, dry_run=True, now=t0 + 1)
+    assert r_d1["burst_rest_sec"] == 0.0
+    r_d2 = rl.record_send_outcome("sim::2", "Sim2", "d2", ok=True, dry_run=True, now=t0 + 2)
+    assert r_d2["burst_rest_sec"] == 120.0
+    r_d3 = rl.record_send_outcome("sim::3", "Sim3", "d3", ok=True, dry_run=True, now=t0 + 3)
+    assert r_d3["tripped_pause"] is False
+
+    # Dry-run bucket is resting and hits daily cap (with triggered_pause=False!)
+    d_dry_rest = rl.check_allowed("sim::4", "Sim4", now=t0 + 10, is_dry_run=True)
+    assert d_dry_rest.allowed is False
+    assert d_dry_rest.rule == "burst_rest"
+    d_dry_cap = rl.check_allowed("sim::4", "Sim4", now=t0 + 200, is_dry_run=True)
+    assert d_dry_cap.allowed is False
+    assert d_dry_cap.rule == "L4_global_daily_cap"
+    assert d_dry_cap.triggered_pause is False
+
+    # Live bucket MUST be completely unaffected: 0 live sends, 0 rest, and real failure count STILL 1!
+    snap = rl.snapshot(now=t0 + 10)
+    assert snap["global_daily"] == 0
+    assert snap["global_1hour"] == 0
+    assert snap["global_1min"] == 0
+    assert snap["dry_run_daily"] == 3
+    assert snap["burst_counter"] == 0
+    assert snap["global_rest_remaining_sec"] == 0.0
+    assert snap["consecutive_failures"] == 1
+
+    d_live = rl.check_allowed("live_c", "Live", now=t0 + 10, is_dry_run=False)
+    assert d_live.allowed is True
+
+    # Dry-run failures also NEVER trip global pause
+    rl.record_send_outcome("sim::f1", "SimF", "x", ok=False, dry_run=True, now=t0 + 20)
+    f_dry = rl.record_send_outcome("sim::f2", "SimF", "x", ok=False, dry_run=True, now=t0 + 21)
+    assert f_dry["tripped_pause"] is False
+    store.close()

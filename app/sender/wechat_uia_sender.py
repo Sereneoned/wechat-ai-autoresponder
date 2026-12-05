@@ -10,6 +10,7 @@ Safety invariants:
 from __future__ import annotations
 
 import ctypes
+import re
 import time
 from typing import Any
 
@@ -26,6 +27,17 @@ _SW_RESTORE = 9
 
 def _norm_title(text: str) -> str:
     return "".join((text or "").strip().lower().split())
+
+
+def _title_matches(observed: str, target: str) -> bool:
+    """Strict header title match: exact equality or exact group-member count suffix like '项目群 (12)'."""
+    want = _norm_title(target)
+    obs = _norm_title(observed)
+    if not want or not obs:
+        return False
+    if obs == want:
+        return True
+    return re.fullmatch(rf"{re.escape(want)}[（(]\d+[)）]", obs) is not None
 
 
 class WeChatUIASender(MessageSender):
@@ -100,18 +112,23 @@ class WeChatUIASender(MessageSender):
             return False, was_minimized
 
     def _verify_active_chat_title(self, win: Any, target_title: str) -> tuple[bool, str]:
-        """Scan upper-right region of WeChat window via UIA to confirm the open chat header matches target."""
+        """Scan upper-right chat title bar via UIA (Fail-Closed, excluding inputs) to prevent cross-chat misdelivery."""
         want = _norm_title(target_title)
         if not want:
             return False, ""
 
         try:
             wrect = win.BoundingRectangle
-            mid_x = wrect.left + int(wrect.width() * 0.28)
-            header_max_y = wrect.top + int(wrect.height() * 0.25)
+            w_width = wrect.width()
+            w_height = wrect.height()
+            if w_width <= 0 or w_height <= 0:
+                return False, ""
+            mid_x = wrect.left + int(w_width * 0.28)
+            header_min_y = wrect.top - 5
+            header_max_y = wrect.top + min(90, int(w_height * 0.14))
         except Exception:
-            mid_x = -99999
-            header_max_y = 99999
+            # Fail-Closed: never fall back to full-window scan when coordinates cannot be read
+            return False, ""
 
         candidates: list[str] = []
         stack = [(win, 0)]
@@ -128,24 +145,23 @@ class WeChatUIASender(MessageSender):
             except Exception:
                 continue
 
-            if name and ctype in ("TextControl", "ButtonControl", "EditControl", "PaneControl"):
-                in_header = rect.left >= mid_x and rect.top <= header_max_y
+            # Strictly exclude input controls (EditControl/DocumentControl) so search/input text cannot spoof headers
+            if name and ctype in ("TextControl", "ButtonControl", "PaneControl"):
+                in_header = (
+                    rect.width() > 0
+                    and rect.height() > 0
+                    and rect.left >= mid_x
+                    and header_min_y <= rect.top <= header_max_y
+                )
                 if in_header:
                     candidates.append(name)
-                    norm_name = _norm_title(name)
-                    # Exact or group-count match like "产品讨论群 (12)"
-                    if norm_name == want or norm_name.startswith(f"{want}("):
+                    if _title_matches(name, target_title):
                         return True, name
             try:
                 for ch in reversed(ctrl.GetChildren()):
                     stack.append((ch, depth + 1))
             except Exception:
                 continue
-
-        # Fallback: check if EditControl input box name itself carries the target chat name (WeChat 4.x/3.9 convention)
-        for cand in candidates:
-            if want in _norm_title(cand):
-                return True, cand
 
         return False, (candidates[0] if candidates else "")
 
@@ -222,6 +238,7 @@ class WeChatUIASender(MessageSender):
 
         win = None
         was_minimized = False
+        sent_count = 0
         try:
             with auto.UIAutomationInitializerInThread():
                 win = self._find_wechat_window(target_pids=target_pids)
@@ -273,7 +290,6 @@ class WeChatUIASender(MessageSender):
                         elapsed_sec=round(time.perf_counter() - t0, 2),
                     )
 
-                sent_count = 0
                 for idx, seg in enumerate(clean_segments):
                     pyperclip.copy(seg)
                     time.sleep(self.delay_engine.sample_ui_jitter() * 0.6)
@@ -283,6 +299,20 @@ class WeChatUIASender(MessageSender):
                     sent_count += 1
                     if idx < len(segment_gaps_sec) and segment_gaps_sec[idx] > 0:
                         time.sleep(segment_gaps_sec[idx])
+
+                # Optional focus parking (e.g. "文件传输助手") so pure UIA mode still gets unread badges on round 2
+                park_chat = (self.cfg.park_after_send_chat or "").strip()
+                if park_chat and _norm_title(park_chat) != _norm_title(chat_title):
+                    try:
+                        time.sleep(self.delay_engine.sample_ui_jitter())
+                        win.SendKeys("{Ctrl}f")
+                        time.sleep(max(0.3, self.delay_engine.sample_ui_jitter()))
+                        pyperclip.copy(park_chat)
+                        win.SendKeys("{Ctrl}a{Ctrl}v")
+                        time.sleep(max(0.45, self.delay_engine.sample_ui_jitter()))
+                        win.SendKeys("{Enter}")
+                    except Exception:
+                        pass
 
                 return SendResult(
                     ok=True,
@@ -296,6 +326,7 @@ class WeChatUIASender(MessageSender):
             return SendResult(
                 ok=False,
                 detail=f"微信 UIA 发送过程异常: {exc}",
+                segments_sent=sent_count,
                 elapsed_sec=round(time.perf_counter() - t0, 2),
             )
         finally:
