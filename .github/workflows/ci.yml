@@ -32,7 +32,7 @@ jobs:
           python -m pip install -r requirements.txt
 
       - name: Run full pytest suite
-        run: pytest -v
+        run: python -m pytest -v
 
       - name: Verify macOS launcher script, native OS tools & live FastAPI server
         if: runner.os == 'macOS'
